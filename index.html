@@ -23912,8 +23912,8 @@ async function agendaCriarEventoOutlook(dados, outlookEventIdExistente, recorren
 const CP_EMAIL_DIRETORIA = 'tiagotavares@expediansolucoes.com.br';
 function _cpContaLogadaEhDiretoria() {
   try {
-    const accs = window._msalInstance && window._msalInstance.getAllAccounts();
-    const email = ((accs && accs[0] && accs[0].username) || '').toLowerCase();
+    const _cCp = _msalContaAtual();
+    const email = ((_cCp && _cCp.username) || '').toLowerCase();
     return email === 'tiagotavares@expediansolucoes.com.br' || email === 'tiago@expediansolucoes.com.br';
   } catch (e) { return false; }
 }
@@ -33802,6 +33802,17 @@ async function carregarDadosProtegidos(user) {
 /* Login: carrega os dados protegidos antes de abrir a tela inicial (no máximo
    15 s de espera — se o OneDrive não responder, o app abre assim mesmo). */
 function applyLogin(user) {
+  // Usuário e perfil valem desde já (o token do OneDrive é escolhido pela conta dele).
+  window._currentUser = user;
+  if (user && user.profile) currentProfile = user.profile;
+  try {
+    const em = ((user && user.email) || '').toLowerCase();
+    const inst = window._msalInstance;
+    if (em && inst && typeof inst.setActiveAccount === 'function') {
+      const c = inst.getAllAccounts().find(a => (a.username || '').toLowerCase() === em);
+      if (c) inst.setActiveAccount(c);
+    }
+  } catch (e) {}
   let feito = false;
   const seguir = () => { if (feito) return; feito = true; _applyLoginInterno(user); };
   Promise.race([carregarDadosProtegidos(user), new Promise(r => setTimeout(r, 15000))]).then(seguir, seguir);
@@ -64897,70 +64908,124 @@ function despesasVencendoEmBreve(despesas) {
 // Colaboradores (fora de Diretoria/Coordenação) não veem aprovações financeiras no sino, mas
 // passam a ver pendências endereçadas a eles mesmos — hoje, equipamentos enviados que ainda
 // aguardam a confirmação de recebimento (checklist + fotos + assinatura).
+/* == Sino de notificações — avisos pessoais (02/12/2026) ==
+   Pedido: "aprovei solicitações dele e não tinha nenhum aviso no sino".
+   Antes o sino do colaborador só olhava Contas a Pagar pagas (tabela que o
+   colaborador nem pode ler). Agora avisa:
+     - Solicitação aprovada, aprovada pelo gestor (aguardando etapa final) ou indeferida;
+     - Prestação de contas devolvida (fica no sino até ser corrigida),
+       aprovada pelo Financeiro ou paga;
+     - Conta a pagar lançada por você que foi paga (quem tem acesso).
+   Cada aviso some do contador quando a pessoa clica nele (guardado neste
+   navegador). Só entram decisões dos últimos NOTIF_PESSOAL_DIAS dias. == */
+const NOTIF_PESSOAL_DIAS = 15;
+function _notifChaveVistos() {
+  const id = (((window._currentUser && window._currentUser.email) || _equipNomeAtual() || '') + '').toLowerCase();
+  return 'notif_vistos_' + id;
+}
+function _notifVistos() {
+  try { return new Set(JSON.parse(localStorage.getItem(_notifChaveVistos()) || '[]')); } catch (e) { return new Set(); }
+}
+function _notifMarcarVisto(chave) {
+  try {
+    const v = _notifVistos(); v.add(chave);
+    localStorage.setItem(_notifChaveVistos(), JSON.stringify([...v].slice(-800)));
+  } catch (e) {}
+}
+function _notifRecente(data) {
+  if (!data) return true;
+  const s = String(data);
+  const t = Date.parse(s.length === 10 ? s + 'T12:00:00' : s);
+  return isNaN(t) || (Date.now() - t) <= NOTIF_PESSOAL_DIAS * 86400000;
+}
+async function _notifItensPessoais() {
+  const itens = [];
+  const nome = _equipNomeAtual();
+  const email = ((window._currentUser && window._currentUser.email) || '').toLowerCase();
+  const norm = s => (s || '').trim().toLowerCase();
+  if (!nome && !email) return itens;
+  const vistos = _notifVistos();
+  const add = (chave, item, persistente) => {
+    if (!persistente && vistos.has(chave)) return;
+    itens.push({ ...item, chave, _q: String(item._q || ''), acao: () => { _notifMarcarVisto(chave); item.acao(); setTimeout(() => atualizarBadgeNotificacoes(), 500); } });
+  };
+  // Solicitações
+  try {
+    const sols = await dbLer('SolicitacoesGerais');
+    (sols || []).filter(r => (email && norm(r.SolicitanteEmail) === email) || norm(r.Solicitante) === norm(nome)).forEach(r => {
+      const tipo = r.TipoLabel || r.Tipo || 'Solicitação';
+      const quando = r.DataAprovacao || r.ModificadoEm || r.Created;
+      if (!_notifRecente(quando)) return;
+      if (r.Status === 'Aprovada' || r.Status === 'Aprovado — Aguardando Pagamento') {
+        add('sol-' + r.Id + '-aprovada', { _q: quando, icone: '✅', titulo: 'Sua solicitação foi aprovada', subtitulo: tipo + (r.AprovadoPor ? ' — por ' + r.AprovadoPor : ''), acao: () => navigate('solicitacoes') });
+      } else if (r.Status === 'Reprovada' || r.Status === 'Reprovado') {
+        add('sol-' + r.Id + '-reprovada', { _q: quando, icone: '↩️', titulo: 'Sua solicitação foi indeferida', subtitulo: tipo + (r.MotivoReprovacao ? ' — ' + r.MotivoReprovacao : ''), acao: () => navigate('solicitacoes') });
+      } else if (/^Aguardando (Gestor Geral|Financeiro)$/.test(r.Status || '') && r.AprovadoPor) {
+        add('sol-' + r.Id + '-' + r.Status, { _q: quando, icone: '👍', titulo: 'Solicitação aprovada pelo gestor', subtitulo: tipo + ' — ' + r.Status.toLowerCase(), acao: () => navigate('solicitacoes') });
+      }
+    });
+  } catch (e) {}
+  // Prestação de contas
+  try {
+    const prests = await dbLer('PrestacaoContas');
+    (prests || []).filter(r => norm(r.LancadoPor || r.EnviadoPor || r.Responsavel) === norm(nome)).forEach(r => {
+      const desc = (r.Fornecedor || r.Title || 'Prestação de contas') + (r.Valor ? ' — R$ ' + Number(r.Valor).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '');
+      if (r.Status === 'Devolvida') {
+        add('pc-' + r.Id + '-devolvida', { icone: '⚠️', titulo: 'Prestação de contas devolvida — corrigir', subtitulo: desc, acao: () => navigate('prestacao') }, true);
+      } else if (r.Status === 'Aprovada' && _notifRecente(r.DataAprovacaoFinanceiro || r.ModificadoEm)) {
+        add('pc-' + r.Id + '-aprovada', { icone: '✅', titulo: 'Prestação de contas aprovada pelo Financeiro', subtitulo: desc, acao: () => navigate('prestacao') });
+      } else if (r.Status === 'Paga' && _notifRecente(r.DataPagamento || r.ModificadoEm)) {
+        add('pc-' + r.Id + '-paga', { icone: '💸', titulo: 'Prestação de contas paga', subtitulo: desc, acao: () => navigate('prestacao') });
+      }
+    });
+  } catch (e) {}
+  // Mais recentes primeiro; devolvidas (precisam de ação) sempre no topo
+  itens.sort((a, b) => (b.chave.endsWith('-devolvida') - a.chave.endsWith('-devolvida')) || b._q.localeCompare(a._q));
+  return itens;
+}
+let _ultimaContagemNotifPessoal = null;
 async function _atualizarBadgeNotificacoesColaborador(badge) {
   try {
     const nomeAtual = _equipNomeAtual();
     const norm = s => (s || '').trim().toLowerCase();
-
-    // Sino restrito só a Contas a Pagar — pedido do Tiago em 02/10/2026:
-    // "deixar o sino somente para os dados financeiros de contas a pagar,
-    // pode remover de qualquer outro vínculo". Removidos daqui: Equipamentos
-    // (aguardando confirmação), Prestação de Contas (devolvida/suspensa) e Chat
-    // — cada um fazia sua própria leitura de tabela em TODA navegação de
-    // página (e de novo a cada 90s, ver _notifPollingInterval) e, com a
-    // conexão instável desse dia, isso só multiplicava erros visíveis em
-    // telas sem nenhuma relação com o que estava sendo usado (ex.: erro de
-    // Equipamentos aparecendo enquanto a pessoa estava em Projetos).
-    const contasPagarColab = await dbLerSeguro('ContasPagar');
-
-    // Contas a Pagar lançadas por este colaborador (campo "Lançado por") que já
-    // foram pagas pela Diretoria — avisa quem lançou que o documento foi pago.
+    let contasPagarColab = [];
+    try { contasPagarColab = await dbLerSeguro('ContasPagar'); } catch (e) { contasPagarColab = []; }
     const contasPagasNotif = (contasPagarColab || []).filter(r =>
       r.Status === 'Pago' && norm(r.LancadoPor) === norm(nomeAtual) && norm(r.PagoPor) !== norm(nomeAtual)
     );
-
-    const total = contasPagasNotif.length;
-
-    // Lista detalhada exibida no dropdown do sino (clique em cada item abre a pendência).
-    window._notifItens = [];
+    const pessoais = await _notifItensPessoais();
+    window._notifItens = pessoais.slice();
     contasPagasNotif.forEach(r => window._notifItens.push({
       icone: '💸', titulo: 'Conta a pagar que você lançou foi paga',
       subtitulo: (r.Fornecedor || 'Conta a Pagar') + ' — R$ ' + (r.Valor || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
       acao: () => navigate('pagar'),
     }));
+    const total = window._notifItens.length;
 
+    if (_ultimaContagemNotifPessoal !== null && pessoais.length > _ultimaContagemNotifPessoal) {
+      const novo = pessoais[0];
+      _notifTocarSom();
+      _notifMostrarPush('🔔 EXPEDIAN', pessoais.length - _ultimaContagemNotifPessoal === 1 && novo ? (novo.titulo + ': ' + novo.subtitulo) : 'Você tem novos avisos no sino.', 'solicitacoes');
+    }
+    _ultimaContagemNotifPessoal = pessoais.length;
     if (_ultimaContagemNotifContaPaga !== null && contasPagasNotif.length > _ultimaContagemNotifContaPaga) {
       const novas = contasPagasNotif.length - _ultimaContagemNotifContaPaga;
       _notifTocarSom();
-      _notifMostrarPush(
-        '💸 EXPEDIAN — Conta a Pagar paga',
-        novas === 1 ? 'Uma conta a pagar que você lançou foi paga.' : `${novas} contas a pagar que você lançou foram pagas.`,
-        'pagar'
-      );
+      _notifMostrarPush('💸 EXPEDIAN — Conta a Pagar paga',
+        novas === 1 ? 'Uma conta a pagar que você lançou foi paga.' : `${novas} contas a pagar que você lançou foram pagas.`, 'pagar');
     }
     _ultimaContagemNotifContaPaga = contasPagasNotif.length;
-
-    window._notifColabDestino = 'pagar';
-
+    window._notifColabDestino = 'solicitacoes';
     badge.dataset.notifCount = total > 0 ? total : '';
-    let styleEl = document.getElementById('notif-badge-style');
-    if (!styleEl) {
-      styleEl = document.createElement('style');
-      styleEl.id = 'notif-badge-style';
-      document.head.appendChild(styleEl);
-    }
-    if (total > 0) {
-      badge.setAttribute('data-notif', total > 9 ? '9+' : String(total));
-    } else {
-      badge.removeAttribute('data-notif');
-    }
+    if (total > 0) badge.setAttribute('data-notif', total > 9 ? '9+' : String(total));
+    else badge.removeAttribute('data-notif');
   } catch(e) {}
 }
 
 async function atualizarBadgeNotificacoes() {
   const badge = document.querySelector('.notif-badge');
   if (!badge) return;
-  const perfil = window.currentProfile || '';
+  const perfil = (typeof currentProfile !== 'undefined' && currentProfile) || window.currentProfile || '';
   const usuario = window._currentUser || {};
   if (perfil !== 'diretoria' && perfil !== 'coordenador') {
     await _atualizarBadgeNotificacoesColaborador(badge);
@@ -64996,10 +65061,12 @@ async function atualizarBadgeNotificacoes() {
     const contasPagasNotifDir = contasPagar.filter(r =>
       r.Status === 'Pago' && normPago(r.LancadoPor) === normPago(usuario.name) && normPago(r.PagoPor) !== normPago(usuario.name)
     );
-    const total = contasPagarAprovacao.length + contasPagasNotifDir.length + despesasVencendo.length;
+    let total = contasPagarAprovacao.length + contasPagasNotifDir.length + despesasVencendo.length;
 
     // Lista detalhada exibida no dropdown do sino (clique em cada item abre a pendência).
-    window._notifItens = [];
+    let _pessoaisDir = [];
+    try { _pessoaisDir = await _notifItensPessoais(); } catch (e) {}
+    window._notifItens = _pessoaisDir.slice();
     contasPagarAprovacao.forEach(r => window._notifItens.push({
       icone: '💰', titulo: 'Conta a pagar aguardando aprovação',
       subtitulo: r.Descricao || r.Fornecedor || ('Conta #' + (r.Id || '')),
@@ -65017,6 +65084,7 @@ async function atualizarBadgeNotificacoes() {
     }));
 
     window._notifDiretoriaDestino = 'aprovacoes';
+    total = window._notifItens.length; // inclui os avisos pessoais
 
     // Detectar NOVAS Contas a Pagar aguardando aprovação -> som + push específico.
     // Se o lançamento novo foi feito por alguém sem login próprio (ex.: estagiário
@@ -67076,7 +67144,7 @@ function atualizarStatusConexao() {
     el.className = 'conn-status warn';
   } else {
     el.textContent = '🟢 Conectado';
-    el.title = 'Conectado como ' + (contas[0].username || contas[0].name || '') + ' — sincronizando com o OneDrive normalmente. Clique para reconectar se algo parar de salvar.';
+    el.title = 'Conectado como ' + ((_msalContaAtual() || contas[0]).username || (_msalContaAtual() || contas[0]).name || '') + ' — sincronizando com o OneDrive normalmente. Clique para reconectar se algo parar de salvar.';
     el.className = 'conn-status ok';
   }
 }
@@ -67098,7 +67166,7 @@ async function _checarSaudeToken() {
   try {
     if (!navigator.onLine) return;
     if (!window._msalInstance || !window._msalReady) return;
-    const contas = window._msalInstance.getAllAccounts();
+    const _cAtual = _msalContaAtual(); const contas = _cAtual ? [_cAtual] : [];
     if (!contas.length) return; // já cai no caso "Sem login Microsoft" acima
     await window._msalInstance.acquireTokenSilent({
       scopes: ['Files.ReadWrite.All', 'User.Read', 'Sites.ReadWrite.All'],
@@ -67419,7 +67487,7 @@ function initMsal() {
     showToast('🔄 Reconectando à Microsoft...');
     await _msalAcquireLock();
     try {
-      const contas = msalInstance.getAllAccounts();
+      const _cAtualRec = _msalContaAtual(); const contas = _cAtualRec ? [_cAtualRec] : [];
       const result = contas.length
         ? await msalInstance.acquireTokenPopup({ scopes: ['Files.ReadWrite.All', 'User.Read', 'Sites.ReadWrite.All'], account: contas[0] })
         : await msalInstance.loginPopup({ scopes: ['Files.ReadWrite.All', 'User.Read', 'Sites.ReadWrite.All'], prompt: 'select_account' });
@@ -67765,6 +67833,23 @@ function _msalAcquireLock() {
 }
 
 /* == TOKEN ONEDRIVE == */
+/* == Conta Microsoft da pessoa logada no APP (corrigido 02/12/2026) ==
+   Antes o app usava sempre a PRIMEIRA conta Microsoft do navegador
+   (getAllAccounts()[0]). Se duas pessoas entrassem na mesma aba (computador
+   compartilhado), a segunda trabalhava com o acesso da primeira. Agora usa a
+   conta cujo e-mail é o do usuário logado na tela; se ela não estiver no
+   navegador, não devolve conta nenhuma (o app pede login de novo). == */
+function _msalContaAtual() {
+  const inst = window._msalInstance;
+  if (!inst || typeof inst.getAllAccounts !== 'function') return null;
+  const contas = inst.getAllAccounts();
+  if (!contas.length) return null;
+  const email = ((window._currentUser && window._currentUser.email) || '').toLowerCase();
+  if (email) return contas.find(a => (a.username || '').toLowerCase() === email) || null;
+  const ativa = typeof inst.getActiveAccount === 'function' ? inst.getActiveAccount() : null;
+  if (ativa) return ativa;
+  return contas[0];
+}
 async function getOneDriveToken() {
   try {
     if (!window._msalInstance) { console.warn('[OD] msalInstance ausente'); return null; }
@@ -67773,7 +67858,7 @@ async function getOneDriveToken() {
       while (!window._msalReady && t < 20) { await new Promise(r => setTimeout(r, 300)); t++; }
       if (!window._msalReady) { console.warn('[OD] MSAL nao inicializado'); return null; }
     }
-    const accounts = window._msalInstance.getAllAccounts();
+    const _contaAtualMsal = _msalContaAtual(); const accounts = _contaAtualMsal ? [_contaAtualMsal] : [];
     if (!accounts.length) { console.warn('[OD] Nenhuma conta autenticada'); return null; }
 
     // 1. Silent — com timeout: o iframe oculto do MSAL pode nunca responder
@@ -67844,7 +67929,7 @@ async function getCalendarToken() {
       while (!window._msalReady && t < 20) { await new Promise(r => setTimeout(r, 300)); t++; }
       if (!window._msalReady) { console.warn('[Agenda] MSAL nao inicializado'); return null; }
     }
-    const accounts = window._msalInstance.getAllAccounts();
+    const _contaAtualMsal = _msalContaAtual(); const accounts = _contaAtualMsal ? [_contaAtualMsal] : [];
     if (!accounts.length) { console.warn('[Agenda] Nenhuma conta autenticada'); return null; }
 
     try {
@@ -67888,7 +67973,7 @@ async function getMailSendToken() {
       while (!window._msalReady && t < 20) { await new Promise(r => setTimeout(r, 300)); t++; }
       if (!window._msalReady) { console.warn('[Coleta] MSAL nao inicializado'); return null; }
     }
-    const accounts = window._msalInstance.getAllAccounts();
+    const _contaAtualMsal = _msalContaAtual(); const accounts = _contaAtualMsal ? [_contaAtualMsal] : [];
     if (!accounts.length) { console.warn('[Coleta] Nenhuma conta autenticada'); return null; }
 
     try {
