@@ -1532,7 +1532,7 @@ function renderPage(id) {
     config: () => pageConfig(),
     equipe: () => pageEquipe(),
     inspecoes: () => pageInspecoes(),
-    bpo: () => pageBPO(),
+   
     contratos: () => pageContratos(),
     adiantamento: () => pageAdiantamento(),
     projetos: () => pageProjetos(),
@@ -7360,7 +7360,7 @@ async function aprovarPrestacaoFinanceiro(id, ajustes) {
     try {
       const lista = await dbLer('PrestacaoContas');
       const registro = lista.find(r => Number(r.Id) === Number(id));
-      if (registro) await _criarSaidaBPOApartirDePrestacao(registro);
+      // (02/12/2026) BPO Financeiro excluído do APP — não gera mais saída em bpo_saidas_v4.
       // Pedido em 26/09/2026: "depois que aprovar contas parceladas, ela já ir
       // direto para contas a pagar. E lá vou dando baixa conforme as parcelas,
       // como já ocorre em contas a pagar" — o "Registrar Pagamento" de dentro
@@ -7419,52 +7419,6 @@ async function aprovarPrestacaoFinanceiroComAjustes(id) {
   await aprovarPrestacaoFinanceiro(id, colhido.ajustes);
 }
 
-/* -- Gera automaticamente um lançamento em "Saídas" do BPO Financeiro quando o Financeiro
-      aprova uma Prestação de Contas. Fica na tabela restrita bpo_saidas_v4 (pasta central,
-      só Diretoria). Idempotente: não duplica se rodar duas vezes para a mesma prestação. -- */
-async function _criarSaidaBPOApartirDePrestacao(pc) {
-  const arr = await dbLer('bpo_saidas_v4');
-  if (arr.some(s => s.origemPrestacaoId === pc.Id)) return; // já gerada antes
-  const maxNum = arr.reduce((m, s) => Math.max(m, parseInt(String(s.id||'').replace(/\D/g,''))||0), 0);
-  const tipoPgtoMap = { avista: 'À Vista', parcelado: 'Parcelado', faturado: 'Faturado' };
-  // Desde 26/09/2026, um lançamento parcelado vira N registros de
-  // PrestacaoContas independentes (um por parcela, ver
-  // prestMontarRegistrosParcelados) — cada um já chega aqui com pc.Valor
-  // sendo o valor DAQUELA parcela específica (não mais o total). Se
-  // dividíssemos de novo por pc.NumParcelas (a contagem total), o valor
-  // ficaria errado (dividido 2x). Só divide o total antigo quando o
-  // registro NÃO tem NumParcela (lançamento antigo, de antes dessa mudança,
-  // salvo como um único registro parcelado com o valor total).
-  const ehParcelaIndividual = pc.Parcelamento === 'parcelado' && !!pc.NumParcela;
-  const qtd = ehParcelaIndividual ? 1 : (pc.Parcelamento === 'parcelado' ? (Number(pc.NumParcelas) || 1) : 1);
-  const valor = Number(pc.Valor) || 0;
-  const novaSaida = {
-    id: 's' + (maxNum + 1),
-    data: pc.DataDespesa || '',
-    subcategoria: 'Prestação de Contas',
-    categoria: '',
-    modalidade: 'Fornecedor',
-    fornecedor: pc.Fornecedor || '',
-    contrato: pc.CentroCusto || '',
-    total: valor,
-    tipoPgto: ehParcelaIndividual ? 'À Vista' : (tipoPgtoMap[pc.Parcelamento] || 'À Vista'),
-    qtdParcelas: qtd,
-    valorParcela: qtd ? Math.round((valor / qtd) * 100) / 100 : valor,
-    dataVencimento: pc.DataDespesa || '',
-    formaPgto: pc.FormaPagamento || '',
-    empresa: pc.Empresa || '',
-    dataPagamento: '',
-    status: 'A pagar',
-    banco: '',
-    medicao: (pc.DivisaoCC && pc.DivisaoCC.length) ? '' : (pc.NumMedicao || ''),
-    rateios: (pc.DivisaoCC && pc.DivisaoCC.length)
-      ? pc.DivisaoCC.map(d => ({ contrato: d.cc || '', medicao: d.medicao || '', valor: Number(d.valor) || 0 }))
-      : [{ contrato: pc.CentroCusto || '', medicao: pc.NumMedicao || '', valor: valor }],
-    origemPrestacaoId: pc.Id,
-  };
-  arr.push(novaSaida);
-  await dbSalvar('bpo_saidas_v4', arr);
-}
 
 /* -- Divide um valor total em N parcelas mensais (mesma matemática de
       prestGerarParcelas/pagGerarParcelas, só que sem depender do formulário —
@@ -18733,9 +18687,11 @@ function renderDespesasTab() {
       </div>
     </div>
 
-    <!-- Linha 1: Data de Lançamento + Dia da Semana — Data é o primeiro
-         campo do formulário (pedido Tiago 02/12/2026). -->
-    <div class="form-row form-row-rd-pagamento">
+    <!-- Linha 1: Data de Lançamento + Dia da Semana + Modalidade — Data é o
+         primeiro campo do formulário (pedido Tiago 02/12/2026); Modalidade
+         entrou nesta mesma linha, junto do Dia da Semana (pedido Tiago
+         03/12/2026: "deixar modalidade na mesma linha do dia da semana"). -->
+    <div class="form-row form-row-3">
       <div class="form-group">
         <label>Data de Lançamento</label>
         <input type="date" id="rd_data_lancamento" value="${new Date().toISOString().split('T')[0]}" onchange="rdAtualizarSemana()">
@@ -18744,18 +18700,6 @@ function renderDespesasTab() {
         <label>Dia da Semana <span style="font-size:.7rem;color:var(--text-muted)">(automático)</span></label>
         <input type="text" id="rd_semana" readonly style="background:var(--surface2)">
       </div>
-    </div>
-
-    <!-- Linha 1a: Modalidade + Fornecedor/Colaborador/Sócio + Local — logo
-         depois da Data (pedido Tiago 02/12/2026: "logo depois da data vir a
-         opção de fornecedor"). Ao selecionar um fornecedor já cadastrado, a
-         Subcategoria/Categoria abaixo são preenchidas automaticamente a
-         partir do cadastro dele (ver finPreencherCategoriaDoFornecedor). -->
-    <!-- Linha 2: Modalidade + Nome (Fornecedor/Colaborador/Sócio) — Nome movido
-         pra cá, ao lado da Modalidade (pedido Tiago 11/10/2026). Serviços
-         continua com seu próprio bloco maior (pills de categoria + busca) na
-         Linha 2b. -->
-    <div class="form-row form-row-rd-modalidade">
       <div class="form-group" id="rd_modalidade_group">
         <label>Modalidade</label>
         <select id="rd_modalidade" onchange="rdToggleModalidade()">
@@ -18770,6 +18714,16 @@ function renderDespesasTab() {
           <option value="socio">Sócio</option>
         </select>
       </div>
+    </div>
+
+    <!-- Linha 1a: Fornecedor/Colaborador/Sócio + Local — logo depois da Data
+         (pedido Tiago 02/12/2026: "logo depois da data vir a opção de
+         fornecedor"). Ao selecionar um fornecedor já cadastrado, a
+         Subcategoria/Categoria abaixo são preenchidas automaticamente a
+         partir do cadastro dele (ver finPreencherCategoriaDoFornecedor).
+         Modalidade saiu desta linha e foi pra linha de cima, junto da
+         Data/Dia da Semana (pedido Tiago 03/12/2026). -->
+    <div class="form-row form-row-2-med">
       <div id="rd_nome_modalidade_wrap">
       <div class="form-group" id="rd_fornecedor_row" style="display:none;position:relative">
         <label>Fornecedor</label>
@@ -31762,6 +31716,23 @@ async function ctSociosCarregarConfig() {
 }
 function ctSociosConfigAtual() { return CT_SOCIOS_CONFIG || CT_SOCIOS_CONFIG_PADRAO; }
 
+/* -- Desconto da diferença de pró-labore — pedido em 02/12/2026: o pró-labore
+   dos sócios sobe (ex.: de R$ 1.602,00 para R$ 5.000,00) e a DIFERENÇA é
+   descontada da remuneração de Gestão de Contratos do sócio, a partir da
+   competência informada. Configurado por sócio em "⚙️ Configurar tetos":
+   proLaboreBase (valor antigo), proLaboreAtual (valor novo) e
+   descontoProLaboreDesde (AAAA-MM). Se a cota do mês for menor que a
+   diferença, o sócio recebe R$ 0,00 de gestão (a sobra não passa pro mês
+   seguinte). -- */
+function ctSociosDescontoProLabore(socio, mes) {
+  if (!socio) return 0;
+  const base = Number(socio.proLaboreBase) || 0;
+  const atual = Number(socio.proLaboreAtual) || 0;
+  const desde = String(socio.descontoProLaboreDesde || '');
+  if (!atual || atual <= base || !desde || String(mes || '') < desde) return 0;
+  return Math.round((atual - base) * 100) / 100;
+}
+
 async function ctSociosCarregar() {
   await ctSociosCarregarConfig();
   if (!window._ctSociosMes) window._ctSociosMes = new Date().toISOString().slice(0, 7);
@@ -31859,26 +31830,29 @@ function ctSociosRenderizar() {
   window._ctSociosReceitaMes = receitaMes;
   window._ctSociosBolsa = bolsa;
   const totalPago = pagamentos.reduce((s, p) => s + (Number(p.Valor) || 0), 0);
+  const totalAPagar = socios.reduce((t, x) => t + Math.max(bolsa * (somaTetos > 0 ? (Number(x.teto) || 0) / somaTetos : 0) - ctSociosDescontoProLabore(x, mes), 0), 0);
   cont.innerHTML = `
     <div class="kpi-grid" style="margin-bottom:14px">
       <div class="kpi-card green"><div class="kpi-label">Receita Líquida Recebida no Mês (contratos)</div><div class="kpi-value" style="font-size:1.05rem">${rdNumeroParaMoeda(receitaMes)}</div><div class="kpi-icon">💰</div></div>
       <div class="kpi-card blue"><div class="kpi-label">Bolsa de Gestão do mês</div><div class="kpi-value" style="font-size:1.05rem">${rdNumeroParaMoeda(bolsa)}</div><div class="kpi-icon">🧮</div></div>
       <div class="kpi-card amber"><div class="kpi-label">% Teto configurado</div><div class="kpi-value">${(cfg.TetoPercentual || 0).toLocaleString('pt-BR')}%</div><div class="kpi-icon">⚙️</div></div>
-      <div class="kpi-card ${bolsa > 0 && totalPago >= bolsa ? 'green' : 'red'}"><div class="kpi-label">Pago no mês</div><div class="kpi-value" style="font-size:1.05rem">${rdNumeroParaMoeda(totalPago)}</div><div class="kpi-icon">💳</div></div>
+      <div class="kpi-card ${totalAPagar > 0 && totalPago >= totalAPagar - 0.01 ? 'green' : 'red'}"><div class="kpi-label">Pago no mês</div><div class="kpi-value" style="font-size:1.05rem">${rdNumeroParaMoeda(totalPago)}</div><div class="kpi-icon">💳</div></div>
     </div>
     ${!socios.length ? `<div style="text-align:center;padding:20px;color:var(--text-muted);font-size:.85rem">Nenhum sócio configurado ainda — clique em "⚙️ Configurar tetos".</div>` : `
     <table style="width:100%;border-collapse:collapse;font-size:.82rem">
-      <thead><tr style="text-align:left;color:var(--text-muted);border-bottom:1px solid var(--border)"><th style="padding:6px">Sócio</th><th style="padding:6px;text-align:right">Teto individual</th><th style="padding:6px;text-align:right">% do total</th><th style="padding:6px;text-align:right">Recebe no mês</th><th style="padding:6px;text-align:right">Pagamento</th></tr></thead>
+      <thead><tr style="text-align:left;color:var(--text-muted);border-bottom:1px solid var(--border)"><th style="padding:6px">Sócio</th><th style="padding:6px;text-align:right">Teto individual</th><th style="padding:6px;text-align:right">% do total</th><th style="padding:6px;text-align:right">Cota de gestão</th><th style="padding:6px;text-align:right">(−) Dif. pró-labore</th><th style="padding:6px;text-align:right">Recebe no mês</th><th style="padding:6px;text-align:right">Pagamento</th></tr></thead>
       <tbody>${socios.map(s => {
         const pct = somaTetos > 0 ? (Number(s.teto) || 0) / somaTetos : 0;
-        const valor = bolsa * pct;
+        const cota = bolsa * pct;
+        const descPL = ctSociosDescontoProLabore(s, mes);
+        const valor = Math.max(cota - descPL, 0);
         window._ctSociosValoresCalc[s.nome] = valor;
         const pag = pagamentos.find(p => p.Socio === s.nome);
         const nomeJs = s.nome.replace(/'/g, "\\'");
         const pagCel = pag
           ? `<span style="color:#28a745;font-weight:700">✅ ${rdNumeroParaMoeda(pag.Valor || 0)}</span> <span style="color:var(--text-muted)">em ${(pag.DataPagamento || '').split('-').reverse().join('/')}</span> <button type="button" onclick="ctSociosAbrirPagamento('${nomeJs}')" style="border:none;background:transparent;color:var(--text-muted);cursor:pointer;font-size:.85rem" title="Editar pagamento">✏️</button>`
           : `<button type="button" class="btn-secondary" style="font-size:.72rem;padding:4px 8px" onclick="ctSociosAbrirPagamento('${nomeJs}')">💳 Registrar</button>`;
-        return `<tr style="border-bottom:1px solid var(--border)"><td style="padding:6px;font-weight:700">${s.nome}</td><td style="padding:6px;text-align:right">${rdNumeroParaMoeda(s.teto || 0)}</td><td style="padding:6px;text-align:right">${(pct * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%</td><td style="padding:6px;text-align:right;font-weight:700;color:#28a745">${rdNumeroParaMoeda(valor)}</td><td style="padding:6px;text-align:right;white-space:nowrap">${pagCel}</td></tr>`;
+        return `<tr style="border-bottom:1px solid var(--border)"><td style="padding:6px;font-weight:700">${s.nome}</td><td style="padding:6px;text-align:right">${rdNumeroParaMoeda(s.teto || 0)}</td><td style="padding:6px;text-align:right">${(pct * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%</td><td style="padding:6px;text-align:right">${rdNumeroParaMoeda(cota)}</td><td style="padding:6px;text-align:right;color:${descPL ? '#dc3545' : 'var(--text-muted)'}" title="${descPL ? 'Pró-labore de ' + rdNumeroParaMoeda(Number(s.proLaboreBase) || 0) + ' para ' + rdNumeroParaMoeda(Number(s.proLaboreAtual) || 0) + ' desde ' + String(s.descontoProLaboreDesde || '').split('-').reverse().join('/') : ''}">${descPL ? '− ' + rdNumeroParaMoeda(descPL) + (cota < descPL ? ' <span style="font-size:.68rem">(cota menor que a diferença)</span>' : '') : '—'}</td><td style="padding:6px;text-align:right;font-weight:700;color:#28a745">${rdNumeroParaMoeda(valor)}</td><td style="padding:6px;text-align:right;white-space:nowrap">${pagCel}</td></tr>`;
       }).join('')}</tbody>
     </table>
     <details style="margin-top:14px">
@@ -32048,8 +32022,16 @@ function ctSociosRenderizarForm() {
   el.innerHTML = CT_SOCIOS_CONFIG_TMP.map((s, i) => `
     <div style="display:flex;gap:6px;margin-bottom:6px">
       <input type="text" placeholder="Nome" value="${(s.nome || '').replace(/"/g, '&quot;')}" oninput="CT_SOCIOS_CONFIG_TMP[${i}].nome=this.value" style="flex:2;padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:.78rem">
-      <input type="number" step="0.01" placeholder="Teto R$" value="${s.teto || ''}" oninput="CT_SOCIOS_CONFIG_TMP[${i}].teto=parseFloat(this.value)||0" style="flex:1;padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:.78rem">
+      <input type="number" step="0.01" placeholder="Teto R$" title="Teto de gestão (R$)" value="${s.teto || ''}" oninput="CT_SOCIOS_CONFIG_TMP[${i}].teto=parseFloat(this.value)||0" style="flex:1;padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:.78rem">
       <button type="button" onclick="ctSociosRemoverLinha(${i})" style="border:none;background:transparent;color:#dc3545;cursor:pointer;font-size:.9rem">✕</button>
+    </div>
+    <div style="display:flex;gap:6px;margin:-2px 0 10px;align-items:center;font-size:.7rem;color:var(--text-muted)">
+      <span style="white-space:nowrap">Pró-labore:</span>
+      <input type="number" step="0.01" placeholder="Antigo R$" title="Pró-labore antigo (R$)" value="${s.proLaboreBase || ''}" oninput="CT_SOCIOS_CONFIG_TMP[${i}].proLaboreBase=parseFloat(this.value)||0" style="flex:1;padding:5px 6px;border-radius:6px;border:1px solid var(--border);font-size:.74rem">
+      <span>→</span>
+      <input type="number" step="0.01" placeholder="Novo R$" title="Pró-labore novo (R$)" value="${s.proLaboreAtual || ''}" oninput="CT_SOCIOS_CONFIG_TMP[${i}].proLaboreAtual=parseFloat(this.value)||0" style="flex:1;padding:5px 6px;border-radius:6px;border:1px solid var(--border);font-size:.74rem">
+      <span style="white-space:nowrap">desconta a partir de</span>
+      <input type="month" title="Competência da Gestão de Contratos a partir da qual a diferença é descontada" value="${s.descontoProLaboreDesde || ''}" oninput="CT_SOCIOS_CONFIG_TMP[${i}].descontoProLaboreDesde=this.value" style="flex:1.2;padding:5px 6px;border-radius:6px;border:1px solid var(--border);font-size:.74rem">
     </div>`).join('') || '<div style="font-size:.75rem;color:var(--text-muted)">Nenhum sócio cadastrado.</div>';
 }
 function ctSociosAddLinha() { CT_SOCIOS_CONFIG_TMP.push({ nome: '', teto: 0 }); ctSociosRenderizarForm(); }
@@ -32282,7 +32264,7 @@ function pageContratos() {
 
   <!-- Modal de configuração dos sócios/tetos -->
   <div id="ct-socios-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:1000;align-items:center;justify-content:center;padding:16px">
-    <div style="background:var(--surface);border-radius:16px;width:min(480px,96vw);max-height:90vh;overflow-y:auto;box-shadow:0 24px 64px rgba(0,0,0,.35)">
+    <div style="background:var(--surface);border-radius:16px;width:min(640px,96vw);max-height:90vh;overflow-y:auto;box-shadow:0 24px 64px rgba(0,0,0,.35)">
       <div style="padding:20px 20px 14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border)">
         <div style="font-family:Mont,sans-serif;font-weight:800;font-size:1rem;color:var(--brand-brown)">⚙️ Configurar Sócios e Tetos</div>
         <button onclick="ctSociosFecharConfig()" style="background:none;border:none;font-size:1.3rem;cursor:pointer;color:var(--text-muted)">✕</button>
@@ -32290,6 +32272,7 @@ function pageContratos() {
       <div style="padding:20px">
         <div class="form-group"><label>% do teto sobre a Receita Recebida do mês</label><input type="number" step="0.1" id="ct-socios-pct" placeholder="10"></div>
         <div style="font-size:.78rem;font-weight:700;color:var(--brand-green);margin:14px 0 8px;text-transform:uppercase;letter-spacing:.04em">Sócios (nome e teto individual em R$)</div>
+        <div style="font-size:.72rem;color:var(--text-muted);margin:-4px 0 10px">Se o pró-labore do sócio aumentou, informe o valor antigo, o novo e a competência: a diferença é descontada da remuneração de gestão a partir dela.</div>
         <div id="ct-socios-form-lista"></div>
         <button type="button" class="btn-secondary" style="font-size:.78rem;padding:6px 12px;margin-top:4px" onclick="ctSociosAddLinha()">+ Sócio</button>
         <div style="display:flex;gap:10px;margin-top:20px">
@@ -32303,18 +32286,6 @@ function pageContratos() {
   `;
 }
 
-
-/* -- BPO FINANCEIRO -- */
-function pageBPO() {
-  return `
-  <div style="position:fixed;top:var(--header-h);left:var(--sidebar-w);right:0;bottom:0;overflow:hidden;z-index:10">
-    <iframe
-      src="./BPO_Expedian.html"
-      style="width:100%;height:100%;border:none;display:block;background:var(--bg)"
-      title="BPO Financeiro Expedian">
-    </iframe>
-  </div>`;
-}
 
 /* -- DOCUMENTOS (colaborador) -- */
 function pageDocumentos() {
@@ -68276,7 +68247,7 @@ const BACKUP_TABELAS = [
   'Medicoes','MedicoesContratosEnergisa','MedicoesEnergisa','NotificacoesEnergisa','OrcamentosProjetos',
   'OrdensServicoEnergisa','Outorgas','PerfilUsuario','Prazos','PrestacaoContas','Receitas',
   'RelatoriosObraEmpreiteira','ServicosCatalogo',
-  'SolicitacoesGerais','TermosEquipamento','TreinamentosEventos','bpo_saidas_v4','contratos',
+  'SolicitacoesGerais','TermosEquipamento','TreinamentosEventos','contratos',
   // Monitoramento Ambiental ERO (empreendimentos/vistorias + serviços adicionais do roteiro) e
   // Veículos a Diesel (Teste de Opacidade) não tinham backup diário — foi exatamente por isso que
   // a exclusão acidental/condição de corrida que apagou "SED CUJUBIM" (registro nº65, sumido em
@@ -73292,7 +73263,7 @@ dbSalvar = (function (orig) {
      segundos depois de salvar Despesas/ContasPagar/Receitas. -- */
 const PLAN_SYNC = {
   inicio: '2026-11-08T12:03:54.000Z',
-  caminho: ['02 - Financeiro', '10 - Controles e Relatórios Gerenciais', '01 - Planilhas de Controle Financeiro', '09 - Controle Financeiro 2026 - EXPEDIAN.xlsx'], // pasta renomeada de '04 - FINANCEIRO' pra '02 - Financeiro' na reorganização SGI (achado 02/12/2026 — sync parava de achar a planilha sem erro visível)
+  caminho: ['04 - FINANCEIRO', '10 - Controles e Relatórios Gerenciais', '01 - Planilhas de Controle Financeiro', '09 - Controle Financeiro 2026 - EXPEDIAN.xlsx'],
   maxLinha: 6000,
   abas: {
     saidas:   { nome: '💸 Saídas',         idCol: 'AE', limpar: ['B','E','I','J','K','L','M','N','P','R','T','U','V','X','Z','AB','AC','AD'] },
