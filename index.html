@@ -17075,6 +17075,7 @@ async function carregarReceitas() {
     const totalFiltradoValorLiquido = items.reduce((s,i)=>s+((i.ValorLiquido != null && i.ValorLiquido !== '') ? i.ValorLiquido : Math.max((i.Valor||0) - (i.ISSValorRetido||0) - (i.OutrasRetencoesValor||0), 0)),0);
     items = items.slice().sort((a,b)=>(b.Id||0)-(a.Id||0)).slice(0,300);
     window._rcFiltradas = items;
+    const _bmMapaRc = await finCarregarDescricoesBM(items);
     rcSyncFiltroMesSelect();
 
     if (!items.length) { el.innerHTML = '<div style="color:var(--text-muted);font-size:.85rem;padding:12px">Nenhuma receita encontrada.</div>'; return; }
@@ -17089,7 +17090,7 @@ async function carregarReceitas() {
           <td>${i.DataEmissao ? new Date(i.DataEmissao+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
           <td>${i.Categoria||'—'}${i.Subcategoria?`<div style="font-size:.62rem;color:var(--text-muted)">${i.Subcategoria}</div>`:''}${tipoMovimentacaoBadge(i.TipoMovimentacao || rcTipoMovimentacao(i.Categoria, i.Subcategoria))}</td>
           <td><strong>${i.Cliente||'—'}</strong>${i.Descricao?`<div style="font-size:.62rem;color:var(--text-muted)">${i.Descricao}</div>`:''}${i.NumeroNF?`<div style="font-size:.62rem;color:var(--blue)">🧾 NF ${i.NumeroNF}</div>`:''}</td>
-          <td style="color:var(--text-muted)">${i.CentroCusto||'—'}${i.NumMedicao?`<div style="font-size:.6rem;color:var(--blue)">📋 BM ${i.NumMedicao}</div>`:''}</td>
+          <td style="color:var(--text-muted)">${i.CentroCusto||'—'}${i.NumMedicao?`<div style="font-size:.6rem;color:var(--blue)">📋 BM ${i.NumMedicao}${finBmHint(_bmMapaRc, i.CentroCusto, i.NumMedicao)}</div>`:''}</td>
           <td>${i.DataPrevista ? new Date(i.DataPrevista+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
           <td>${i.DataRecebimento ? new Date(i.DataRecebimento+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
           <td style="white-space:nowrap"><strong>R$ ${(i.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></td>
@@ -46507,6 +46508,49 @@ async function vavExportarPDF() {
    Energisa (Em elaboração/Enviada/Aprovada/Recebida). -- */
 const MEDGERAL_STATUS_OPCOES = ['Em elaboração', 'Enviada', 'Aprovada', 'Recebida'];
 
+// Unificação Medicoes/MedicoesGerais — pedido Tiago 07/12/2026 ("ainda nao
+// ficou bom... deve ser totalmente sincronizado"). Até aqui a Medição Geral
+// lia os CCs "genéricos" (sem módulo próprio) de 'MedicoesGerais', uma
+// tabela importada 1x da planilha em 14/11/2026 e nunca mais atualizada —
+// por isso divergia da tabela 'Medicoes' de verdade (a que o painel de
+// Medições de cada Centro de Custo usa, e a que os hints de BM em Receitas/
+// Despesas/Contas a Pagar/Prestação de Contas usam via medicoesParaCC).
+// Agora os dois pontos leem/gravam a MESMA tabela — zero divergência, zero
+// lançamento duplicado. Os CCs com módulo próprio (obras/cmed/cghrv)
+// continuam vindo das tabelas deles, como sempre.
+const CC_MEDICAO_STATUS_PARA_MEDGERAL = {
+  'Em andamento': 'Em elaboração', 'Aguardando Aprovação': 'Enviada',
+  'Aprovada': 'Aprovada', 'Faturada': 'NF emitida', 'Concluída': 'Recebida',
+};
+const MEDGERAL_STATUS_PARA_CC = {
+  'Em elaboração': 'Em andamento', 'Enviada': 'Aguardando Aprovação',
+  'Aprovada': 'Aprovada', 'NF emitida': 'Faturada', 'Recebida': 'Concluída',
+};
+// Normaliza 1 registro da tabela 'Medicoes' (CentroCusto/NumMedicao/Valor/
+// Descricao/Status/Empresa/NotaFiscal/Title/LancadoPor/Created) pro mesmo
+// formato que o resto do módulo já espera (CCId/NumeroBM/ValorMedido/Obs/
+// Status no vocabulário MedGeral/NumeroNF/Periodo/Data). Só pega CCs que
+// NÃO têm módulo dedicado (esses vêm das próprias tabelas, ver
+// _mgbRegistrosDoCC/medGeralDadosCC) e ignora medições canceladas.
+function _medGeralNormalizarMedicoesTabela(lista) {
+  return (lista || [])
+    .filter(m => m.Status !== 'Cancelada')
+    .filter(m => { const cc = _ccIdPuro(m.CentroCusto); return cc && !MEDGERAL_CC_DEDICADO[cc]; })
+    .map(m => ({
+      Id: m.Id, CCId: _ccIdPuro(m.CentroCusto),
+      Contrato: '', Cliente: '', Empresa: m.Empresa || '',
+      Periodo: m.Periodo || (m.Created || '').slice(0, 7),
+      Data: (m.Created || '').slice(0, 10),
+      ValorMedido: Number(m.Valor) || 0,
+      Status: CC_MEDICAO_STATUS_PARA_MEDGERAL[m.Status] || m.Status || 'Em elaboração',
+      Obs: m.Descricao || m.Title || '',
+      NumeroBM: m.NumMedicao != null && m.NumMedicao !== '' ? String(m.NumMedicao) : '',
+      NumeroNF: m.NotaFiscal != null && m.NotaFiscal !== '' ? String(m.NotaFiscal) : '',
+      ReceitaId: m.ReceitaId || null,
+      CriadoPorNome: m.LancadoPor || '', CriadoPorEmail: '', DataCriacao: m.Created || '',
+    }));
+}
+
 // CCs que já têm módulo de Medição dedicado e estruturado — aqui a aba
 // Medição Geral só EXIBE (lendo direto da tabela certa), nunca permite
 // lançar por cima, pra não duplicar/divergir do módulo original.
@@ -46537,14 +46581,14 @@ async function medGeralCarregarDados(forcar) {
     const [r, d, l, obras, contratos, cghrv] = await Promise.all([
       dbLerSeguro('Receitas').catch(() => []),
       dbLerSeguro('Despesas').catch(() => []),
-      dbLer('MedicoesGerais').catch(() => []),
+      dbLer('Medicoes').catch(() => []),
       dbLer('MedicoesEnergisa').catch(() => []),
       dbLer('MedicoesContratosEnergisa').catch(() => []),
       dbLer('ProjetoCGHRioVermelho').catch(() => []),
     ]);
     _medGeralReceitas = Array.isArray(r) ? r : [];
     _medGeralDespesas = Array.isArray(d) ? d : [];
-    _medGeralLancamentos = Array.isArray(l) ? l : [];
+    _medGeralLancamentos = _medGeralNormalizarMedicoesTabela(Array.isArray(l) ? l : []);
     _medGeralEnergisaObras = Array.isArray(obras) ? obras : [];
     _medGeralEnergisaContratos = Array.isArray(contratos) ? contratos : [];
     _medGeralCghrv = _medGeralCghrvNormalizar(Array.isArray(cghrv) ? cghrv : []);
@@ -46668,28 +46712,30 @@ function medGeralCampo(campo, valor) {
   if (!window._medGeralForm) return;
   window._medGeralForm[campo] = valor;
 }
+// Grava direto na tabela 'Medicoes' (pedido 07/12/2026 — unificar com o
+// painel de Medições de cada CC e com os hints de BM em Receitas/Despesas/
+// Contas a Pagar/Prestação de Contas, que já leem dali). Exige nº do BM —
+// sem isso nenhum desses outros lugares consegue saber do que se trata.
 async function medGeralSalvarLancamento() {
   const f = window._medGeralForm;
   if (!f || !f.ccId) return;
   const cc = (centrosCustoData || []).find(c => c.id === f.ccId);
   const valor = rdMoedaParaNumero(f.valor);
+  const numero = (f.numeroBM || '').trim();
   if (!f.periodo || !valor) { showToast('⚠️ Preencha período e valor medido.'); return; }
+  if (!numero) { showToast('⚠️ Informe o nº do BM (precisa pra aparecer em Receitas/Despesas/Contas a Pagar).'); return; }
   _limparSyncError();
-  const ok = await dbInserir('MedicoesGerais', {
-    CCId: f.ccId,
-    Contrato: cc ? cc.contrato : '',
-    Cliente: cc ? cc.cliente : '',
+  const ok = await dbInserir('Medicoes', {
+    CentroCusto: f.ccId,
+    NumMedicao: numero,
+    Valor: valor,
+    Descricao: (f.obs || '').trim(),
+    Status: MEDGERAL_STATUS_PARA_CC[f.status] || 'Em andamento',
     Empresa: cc ? cc.empresa : '',
+    Title: f.ccId + ' · Medição ' + numero,
+    LancadoPor: window._currentUser ? window._currentUser.name : '',
     Periodo: f.periodo,
-    Data: new Date().toISOString().slice(0, 10),
-    ValorMedido: valor,
-    Status: f.status || 'Em elaboração',
-    Obs: f.obs || '',
-    NumeroBM: (f.numeroBM || '').trim(),
     ReceitaId: f.receitaId || null,
-    CriadoPorNome: window._currentUser ? window._currentUser.name : '',
-    CriadoPorEmail: window._currentUser ? window._currentUser.email : '',
-    DataCriacao: new Date().toISOString(),
   });
   if (!ok) { showToast('❌ Erro ao salvar medição.' + syncErrorDetalhe()); return; }
   showToast('✅ Medição lançada!');
@@ -46698,10 +46744,32 @@ async function medGeralSalvarLancamento() {
 }
 async function medGeralExcluirLancamento(id) {
   if (!confirm('Excluir esta medição?')) return;
-  const ok = await dbRemover('MedicoesGerais', id);
+  const { ok } = await dbRemover('Medicoes', id);
   if (!ok) { showToast('❌ Erro ao excluir.' + syncErrorDetalhe()); return; }
   await medGeralCarregarDados(true);
 }
+async function medGeralAbrirNovoBM(ccId) {
+  const ded = MEDGERAL_CC_DEDICADO[ccId];
+  if (ded && ded.modulo === 'obras') { medAbrirNovo(window._medGeralCircuitoFiltro || undefined); return; }
+  if (ded && ded.modulo === 'cmed') {
+    PROJETOS_PROJETO_ATIVO = 'energisa';
+    PROJETOS_ENERGISA_SECAO_ATIVA = null;
+    PROJETOS_ENERGISA_CONTRATO_ATIVO = ded.chave;
+    cmedNovoForm(ded.chave);
+    window._cmedRegistroAtualId = null;
+    window._cmedMostrarForm = true;
+    navigate('projetos');
+    return;
+  }
+  if (ded && ded.modulo === 'cghrv') {
+    PROJETOS_PROJETO_ATIVO = 'cghrv';
+    if (!PROJ_CGHRV) { showToast('⏳ Carregando dados da CGH Rio Vermelho...'); await projetosCghrvCarregar(); }
+    projetosCghrvModalBM();
+    return;
+  }
+  medGeralNovoForm(ccId);
+}
+function medGeralFiltrarCircuitoObras(valor) { window._medGeralCircuitoFiltro = valor || null; navigate('medicao_geral'); }
 function medGeralFiltrarMes(valor) { window._medGeralMes = valor || null; navigate('medicao_geral'); }
 function medGeralFiltrarCliente(valor) { window._medGeralClienteFiltro = valor || null; navigate('medicao_geral'); }
 function medGeralFiltrarContrato(valor) { window._medGeralContratoFiltro = valor || null; navigate('medicao_geral'); }
@@ -46866,7 +46934,7 @@ function medGeralCampoVinculo(valor) { if (window._medGeralVinculoForm) window._
 async function medGeralSalvarVinculo() {
   const vf = window._medGeralVinculoForm;
   if (!vf) return;
-  const ok = await dbAtualizar('MedicoesGerais', vf.lancamentoId, { ReceitaId: vf.receitaId || null });
+  const ok = await dbAtualizar('Medicoes', vf.lancamentoId, { ReceitaId: vf.receitaId || null });
   if (!ok) { showToast('❌ Erro ao salvar vínculo.' + syncErrorDetalhe()); return; }
   showToast(vf.receitaId ? '✅ Vinculado à Receita.' : '🔓 Vínculo removido.');
   window._medGeralVinculoForm = null;
@@ -47010,7 +47078,8 @@ function medGeralBMsDoCC(ccId, ano) {
     const previsao = L.receitas.filter(x => x.r.Status !== 'Recebido').map(x => x.r.DataPrevista || '').filter(Boolean).sort()[0] || '';
     const identRec = L.receitas.map(x => x.r.Descricao || '').filter(Boolean)[0] || '';
     const ident = [_mgbIdentificacao(m0), identRec].filter(Boolean).filter((t, i, arr) => arr.indexOf(t) === i).join(' · ');
-    return { key: L.key, bm: L.bm, ident, dataRef, medido, faturado, recebido, despesas, base, emitida, faturada, recebida, emAtraso, nfs, dataReceb, previsao, statusReg,
+    const frenteId = m0 ? (m0.FrenteId || '') : '';
+    return { key: L.key, bm: L.bm, ident, dataRef, medido, faturado, recebido, despesas, base, emitida, faturada, recebida, emAtraso, nfs, dataReceb, previsao, statusReg, frenteId,
       semMedicao: !L.registros.length, divergencia: medido > 0 && faturado > 0 && Math.abs(medido - faturado) > 0.05 };
   }).filter(x => !ano || String(x.dataRef || '').slice(0, 4) === String(ano) || (!x.dataRef && false));
   res.sort((a, b) => {
@@ -47080,22 +47149,34 @@ function medGeralHtmlBMs() {
     <div class="kpi-card amber"><div class="kpi-label">Despesas · % s/ receita</div><div class="kpi-value" style="font-size:1.1rem">${fmt(tot.desp)} · ${tot.faturado ? (tot.desp / tot.faturado * 100).toFixed(1) : '0'}%</div></div>
   </div>
   ${!cards.length ? `<div class="card" style="text-align:center;color:var(--text-muted);padding:24px">Nenhum BM, receita ou despesa encontrado${ano ? ' em ' + ano : ''} com os filtros atuais.</div>` : ''}
-  ${cards.map(({ c, bms, despTot }) => {
-    const sMed = bms.reduce((s, r) => s + r.medido, 0), sFat = bms.reduce((s, r) => s + r.faturado, 0), sRec = bms.reduce((s, r) => s + r.recebido, 0), sDesp = bms.reduce((s, r) => s + r.despesas, 0);
-    const despSemBM = Math.max(despTot - sDesp, 0);
+  ${cards.map(({ c, bms: bmsOriginais, despTot }) => {
     const ded = MEDGERAL_CC_DEDICADO[c.id];
-    const pctTot = sFat ? despTot / sFat * 100 : (sMed ? despTot / sMed * 100 : null);
+    // Circuito elétrico (Gestão de Obras) — pedido 07/12/2026 ("deve ter
+    // para selecionar e filtrar qual circuito eletrico"). Só esse CC tem
+    // FrenteId por registro (FLASH_FRENTES); os demais ignoram o filtro.
+    const circuitoAtivo = (ded && ded.modulo === 'obras') ? (window._medGeralCircuitoFiltro || '') : '';
+    const bms = circuitoAtivo ? bmsOriginais.filter(r => r.frenteId === circuitoAtivo) : bmsOriginais;
+    const sMed = bms.reduce((s, r) => s + r.medido, 0), sFat = bms.reduce((s, r) => s + r.faturado, 0), sRec = bms.reduce((s, r) => s + r.recebido, 0), sDesp = bms.reduce((s, r) => s + r.despesas, 0);
+    const despSemBM = circuitoAtivo ? 0 : Math.max(despTot - sDesp, 0);
+    const despTotCard = circuitoAtivo ? sDesp : despTot;
+    const pctTot = sFat ? despTotCard / sFat * 100 : (sMed ? despTotCard / sMed * 100 : null);
     return `
     <div class="card" style="margin-bottom:16px">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;margin-bottom:10px">
         <div><div style="font-weight:800;font-size:.95rem">${esc(c.contrato)}</div>
-          <div style="font-size:.72rem;color:var(--text-muted)">${esc(c.cliente)} · ${esc(c.id)}${ded ? ' · <span style="color:var(--blue)">medições pelo módulo próprio</span>' : ''}</div></div>
-        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:.74rem">
+          <div style="font-size:.72rem;color:var(--text-muted)">${esc(c.cliente)} · ${esc(c.id)}${ded ? ' · <span style="color:var(--blue)">medições pelo módulo próprio</span>' : ''}</div>
+          ${ded && ded.modulo === 'obras' ? `<select onchange="medGeralFiltrarCircuitoObras(this.value)" style="margin-top:6px;font-size:.72rem;padding:3px 6px;border:1px solid var(--border);border-radius:5px">
+            <option value="">🔌 Todos os circuitos</option>
+            ${FLASH_FRENTES.map(fr => `<option value="${fr.id}" ${circuitoAtivo === fr.id ? 'selected' : ''}>${esc(fr.sigla || fr.nome)}</option>`).join('')}
+          </select>` : ''}
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:.74rem;align-items:center">
           <span>BMs: <b>${bms.filter(r => r.bm).length}</b></span>
           <span>Faturado: <b>${fmt(sFat)}</b></span>
           <span>Recebido: <b style="color:var(--green-main)">${fmt(sRec)}</b></span>
           <span>A receber: <b style="color:${sFat - sRec > 0.01 ? 'var(--red)' : 'inherit'}">${fmt(Math.max(sFat - sRec, 0))}</b></span>
-          <span>Despesas: <b>${fmt(despTot)}</b>${pctTot != null ? ` (<b style="color:${pctTot > 100 ? 'var(--red)' : 'inherit'}">${pctTot.toFixed(1)}%</b>)` : ''}</span>
+          <span>Despesas: <b>${fmt(despTotCard)}</b>${pctTot != null ? ` (<b style="color:${pctTot > 100 ? 'var(--red)' : 'inherit'}">${pctTot.toFixed(1)}%</b>)` : ''}</span>
+          <button class="btn-primary" style="font-size:.72rem;padding:5px 10px" onclick="medGeralAbrirNovoBM('${c.id}')">➕ Novo BM</button>
         </div>
       </div>
       <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.76rem">
@@ -47124,9 +47205,9 @@ function medGeralHtmlBMs() {
             <td style="padding:7px 8px" colspan="3">TOTAL</td>
             <td style="padding:7px 8px;text-align:right;white-space:nowrap">${fmt(sMed)}</td><td></td><td></td><td></td>
             <td style="padding:7px 8px;text-align:right;white-space:nowrap">${fmt(sFat)}</td>
-            <td style="padding:7px 8px;text-align:right;white-space:nowrap">${fmt(despTot)}</td>
+            <td style="padding:7px 8px;text-align:right;white-space:nowrap">${fmt(despTotCard)}</td>
             <td style="padding:7px 8px;text-align:right;white-space:nowrap">${pctTot != null ? pctTot.toFixed(1) + '%' : '—'}</td>
-            <td style="padding:7px 8px;text-align:right;white-space:nowrap;color:${(sFat || sMed) - despTot < 0 ? 'var(--red)' : 'var(--green-main)'}">${fmt((sFat || sMed) - despTot)}</td>
+            <td style="padding:7px 8px;text-align:right;white-space:nowrap;color:${(sFat || sMed) - despTotCard < 0 ? 'var(--red)' : 'var(--green-main)'}">${fmt((sFat || sMed) - despTotCard)}</td>
           </tr>
         </tbody></table></div>
     </div>`; }).join('')}
@@ -47260,7 +47341,7 @@ function pageMedicaoGeral() {
         <td style="padding:7px 10px;text-align:right;color:var(--text-muted)">${fmt(l.dados.despesas)}</td>
         <td style="padding:7px 10px;text-align:right;${l.dados.pendente > 0 ? 'color:var(--red);font-weight:700' : 'color:var(--text-muted)'}">${fmt(l.dados.pendente)}</td>
         <td style="padding:7px 10px;white-space:nowrap">
-          ${l.dados.dedicado ? '' : `<button onclick="medGeralNovoForm('${l.cc.id}')" style="font-size:.68rem;padding:3px 9px;border:1px solid var(--border);border-radius:5px;background:var(--surface2);cursor:pointer">➕ Lançar</button>`}
+          <button onclick="medGeralAbrirNovoBM('${l.cc.id}')" style="font-size:.68rem;padding:3px 9px;border:1px solid var(--border);border-radius:5px;background:var(--surface2);cursor:pointer">➕ Lançar</button>
         </td>
       </tr>
       ${detalheAberto ? `
@@ -73444,7 +73525,14 @@ const PLAN_SYNC = {
     saidas:   { nome: '💸 Saídas',         idCol: 'AE', limpar: ['B','E','I','J','K','L','M','N','P','R','T','U','V','X','Z','AB','AC','AD'] },
     receitas: { nome: '💰 Receitas',       idCol: 'BM', limpar: ['B','E','G','H','I','J','K','L','N','O','Q','S','U','V','X'] },
     // Layout alterado pelo Tiago em 20/11/2026: "Tipo de Movimento" (fórmula) foi para a coluna L — o APP não escreve nela.
-    transf:   { nome: '🔄 Transferências', idCol: 'P',  limpar: ['B','D','E','F','G','H','I','J','K','M','N','O'], casarManual: true }
+    transf:   { nome: '🔄 Transferências', idCol: 'P',  limpar: ['B','D','E','F','G','H','I','J','K','M','N','O'], casarManual: true },
+    // Pedido Tiago 07/12/2026 ("tem que ser sincronizado com a planilha
+    // financeira na aba medições"). Colunas L/M/N/O/P/Q/R/S/T são fórmulas
+    // (Status Medição/Recebimento, NFS, vínculos com Receitas/Despesas/
+    // Transferências) — o APP NUNCA escreve nelas. K ("Contrato Faturado")
+    // também fica fora: é um campo específico de faturamento sem
+    // equivalente limpo no APP hoje. idCol U é novo (coluna livre).
+    medicao:  { nome: '📐 Medição', idCol: 'U', limpar: ['A','B','C','D','E','F','G','H','I','J'] }
   },
   tabelas: ['Despesas', 'ContasPagar', 'Receitas']
 };
@@ -74003,6 +74091,155 @@ async function _planSincronizarContratos(token, sessao, item, res) {
     if (w.ok) res.contratos = (res.contratos || 0) + 1;
   }
 }
+/* ===== Sincronização da aba 📐 Medição (pedido Tiago 07/12/2026: "tem que
+   ser sincronizado com a planilha financeira na aba medições") =====
+   Junta os 4 lugares onde o APP guarda BM (MedicoesEnergisa/obras,
+   MedicoesContratosEnergisa/cmed, ProjetoCGHRioVermelho/cghrv e a tabela
+   genérica 'Medicoes' para os demais CCs — mesma fonte já unificada em
+   Medição Geral, ver MEDGERAL_CC_DEDICADO) e escreve só as colunas A-J
+   (Nº/Contrato/Empresa/Descrição/R$ Medição/Medido?/Data Elaboração/Envio/
+   Aprovação/Faturamento). As colunas K (Contrato Faturado — campo manual
+   sem equivalente limpo no APP) e L a T (Status Medição/Recebimento/NFS/
+   vínculos com Receitas-Despesas-Transferências) são deixadas de fora —
+   K é só digitada à mão; L-T são FÓRMULAS da própria planilha, nunca
+   escritas pelo APP.
+   Antes de criar linha nova, "casa pelas 2 pontas" (CC + Nº do BM, colunas
+   B+A) com qualquer linha já digitada à mão sem chave ainda — confirmado
+   com Tiago em 07/12/2026 que é seguro (165 de 166 BMs reais já batem
+   exatamente por CC+Nº com uma linha existente na planilha, zero
+   ambiguidade depois de excluir da tabela genérica os CCs que têm módulo
+   próprio — ver filtro abaixo). Essa casada roda em TODA sincronização,
+   não só uma vez: é idempotente (linha já adotada tem chave em U e nunca
+   mais passa pelo bootstrap), então não precisa de um "marcador" especial
+   como as reconciliações únicas de Saídas/Receitas (_planReconciliarSaidas/
+   _planReconciliarReceitas) — mais simples e à prova de re-execução. -- */
+// Centros de Custo "Consolidado" (agregadores, não são BM/contrato
+// individual de verdade) — pedido Tiago 07/12/2026: "centro de custos
+// consolidados, sempre deixar BM como N/A". Excluídos da numeração
+// automática de BM (abaixo) e corrigidos na planilha se algum dia
+// aparecer número ali (ver _planSincronizarMedicoes).
+const CC_CONSOLIDADO_MED_NA = ['CC-EXP-001', 'CC-TL3-002', 'CC-EXPBR-001'];
+const PLAN_MED_CC_CMED = { ws108437: 'CC-EXP-020', ws108438: 'CC-EXP-021', clm108942: 'CC-EXP-027', clm108943: 'CC-EXP-028' };
+function _planMedicoesUnificadas(generico, obras, cmedList, cghrvList) {
+  const out = [];
+  (generico || []).forEach(m => {
+    const cc = _ccIdPuro(m.CentroCusto);
+    // exclui CCs com módulo próprio: a tabela genérica 'Medicoes' guarda
+    // cópias antigas da importação inicial pra esses CCs (duplicata de
+    // MedicoesEnergisa/MedicoesContratosEnergisa) — mesmo filtro usado em
+    // _medGeralNormalizarMedicoesTabela, pra Medição Geral.
+    if (!cc || MEDGERAL_CC_DEDICADO[cc] || m.Status === 'Cancelada') return;
+    if (CC_CONSOLIDADO_MED_NA.includes(cc)) return; // Consolidado: BM não se aplica, sempre N/A
+    const numero = medGeralNumeroNormalizado(m.NumMedicao);
+    if (!numero) return;
+    out.push({ ccId: cc, numero, descricao: m.Descricao || m.Title || '', valor: Number(m.Valor) || 0, empresa: m.Empresa || '',
+      dataElaboracao: (m.Created || '').slice(0, 10), dataEnvio: '', dataAprovacao: '', dataFaturamento: '' });
+  });
+  (obras || []).forEach(m => {
+    const numero = _medNumeroBMdoRegistroObras(m);
+    if (!numero || numero === '—') return;
+    out.push({ ccId: 'CC-EXP-002', numero: medGeralNumeroNormalizado(numero), descricao: _mgbIdentificacao(m) || m.Title || '', valor: Number(m.Valor) || 0,
+      empresa: 'Expedian', dataElaboracao: m.DataElaboracao || '', dataEnvio: m.DataEnvio || '', dataAprovacao: m.DataAprovacao || '', dataFaturamento: m.DataFaturamento || '' });
+  });
+  (cmedList || []).forEach(m => {
+    const cc = PLAN_MED_CC_CMED[m.ContratoChave]; if (!cc) return;
+    const numero = medGeralNumeroNormalizado(m.NumeroBM);
+    if (!numero) return;
+    out.push({ ccId: cc, numero, descricao: m.Descricao || '', valor: Number(m.Valor) || 0, empresa: 'Expedian',
+      dataElaboracao: m.DataElaboracao || '', dataEnvio: m.DataEnvio || '', dataAprovacao: m.DataAprovacao || '', dataFaturamento: m.DataFaturamento || '' });
+  });
+  (cghrvList || []).filter(r => r && r.tipo === 'bm').forEach(b => {
+    const numero = medGeralNumeroNormalizado(b.num);
+    if (!numero) return;
+    out.push({
+      ccId: 'CC-EXP-019', numero,
+      descricao: 'BM' + String(b.num).padStart(2, '0') + ' — Gestão Ambiental CGH Rio Vermelho' + (b.periodo ? ' (' + b.periodo + ')' : ''),
+      valor: (typeof _cghrvValorBM === 'function') ? Math.round(_cghrvValorBM(b) * 100) / 100 : 0, empresa: 'Expedian',
+      dataElaboracao: b.data || '', dataEnvio: '', dataAprovacao: '', dataFaturamento: '',
+    });
+  });
+  return out;
+}
+function _planLinhaMedicao(m, cc) {
+  const valor = Number(m.valor) || 0;
+  return {
+    A: _planNum(m.numero),
+    B: cc ? (cc.id + ' · ' + cc.contrato) : m.ccId,
+    C: m.empresa || (cc ? cc.empresa : '') || '',
+    D: m.descricao || '',
+    E: valor || '',
+    F: valor > 0 ? 'Sim' : 'Não',
+    G: _planSerial(m.dataElaboracao),
+    H: _planSerial(m.dataEnvio),
+    I: _planSerial(m.dataAprovacao),
+    J: _planSerial(m.dataFaturamento),
+  };
+}
+function _planDesejadasMedicoes(lista) {
+  const mapa = new Map();
+  for (const m of lista) {
+    const cc = (centrosCustoData || []).find(c => c.id === m.ccId);
+    mapa.set(m.ccId.toUpperCase() + '#' + m.numero, _planLinhaMedicao(m, cc));
+  }
+  return mapa;
+}
+async function _planSincronizarMedicoes(token, sessao, item, desejadas, res) {
+  const cfg = PLAN_SYNC.abas.medicao, aba = cfg.nome, idCol = cfg.idCol;
+  const ids = await _planLerColuna(token, sessao, item, aba, idCol);
+  const colA = await _planLerColuna(token, sessao, item, aba, 'A');
+  const colB = await _planLerColuna(token, sessao, item, aba, 'B');
+  // Corrige linhas manuais de CCs "Consolidado" que não estejam com Nº = 'N/A'
+  // (pedido Tiago 07/12/2026: "centro de custos consolidados, sempre deixar
+  // BM como N/A"). Idempotente: só grava quando o valor atual difere.
+  for (let _i = 2; _i < colB.length; _i++) {
+    const _ccPrefixo = String(colB[_i] || '').split(' · ')[0].trim().toUpperCase();
+    if (!CC_CONSOLIDADO_MED_NA.includes(_ccPrefixo)) continue;
+    if (String(colA[_i] == null ? '' : colA[_i]).trim() === 'N/A') continue;
+    await _planFetch(token, sessao, _planUrlAba(item, aba, `A${_i + 1}`), { method: 'PATCH', body: JSON.stringify({ values: [['N/A']] }) });
+    res.corrigidasNA = (res.corrigidasNA || 0) + 1;
+  }
+  if (!ids[1]) await _planFetch(token, sessao, _planUrlAba(item, aba, idCol + '2'), { method: 'PATCH', body: JSON.stringify({ values: [['Sync APP']] }) });
+  const existentes = new Map(); // chave 'CC#Nº' -> { linha, hash }
+  ids.forEach((v, i) => {
+    if (i < 2) return;
+    const s = String(v || ''); if (!s) return;
+    const [k, h] = s.split(' · ');
+    if (k) existentes.set(k, { linha: i + 1, hash: h || '' });
+  });
+  // bootstrap: casa por CC+Nº qualquer linha manual (sem chave ainda) —
+  // roda toda vez, é idempotente (ver comentário acima da seção).
+  const manualPorChave = new Map();
+  for (let i = 2; i < colB.length; i++) {
+    if (String(ids[i] || '').trim()) continue;
+    const cc = String(colB[i] || '').split(' · ')[0].trim().toUpperCase();
+    const num = medGeralNumeroNormalizado(colA[i]);
+    if (!cc || !num) continue;
+    const chave = cc + '#' + num;
+    if (!manualPorChave.has(chave)) manualPorChave.set(chave, i + 1);
+  }
+  let ultima = 2;
+  colB.forEach((v, i) => { if (i >= 2 && v !== '' && v != null) ultima = i + 1; });
+  for (const { linha } of existentes.values()) ultima = Math.max(ultima, linha);
+  const COLS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+  for (const [chave, celulas] of desejadas) {
+    const h = _planHash(celulas), ex = existentes.get(chave);
+    existentes.delete(chave);
+    if (ex && ex.hash === h) continue;
+    const adotada = !ex && manualPorChave.has(chave);
+    const linha = ex ? ex.linha : (adotada ? manualPorChave.get(chave) : ++ultima);
+    const vals = COLS.map(L => Object.prototype.hasOwnProperty.call(celulas, L) ? celulas[L] : null);
+    const w = await _planFetch(token, sessao, _planUrlAba(item, aba, `A${linha}:J${linha}`), { method: 'PATCH', body: JSON.stringify({ values: [vals] }) });
+    if (!w.ok) throw new Error('falha ao gravar 📐 Medição linha ' + linha + ' (' + w.status + ')');
+    await _planFetch(token, sessao, _planUrlAba(item, aba, `${idCol}${linha}`), { method: 'PATCH', body: JSON.stringify({ values: [[chave + ' · ' + h]] }) });
+    if (ex) res.atualizadas++; else if (adotada) res.adotadas = (res.adotadas || 0) + 1; else res.novas++;
+  }
+  for (const [, ex] of existentes) {
+    const vazio = COLS.map(() => '');
+    await _planFetch(token, sessao, _planUrlAba(item, aba, `A${ex.linha}:J${ex.linha}`), { method: 'PATCH', body: JSON.stringify({ values: [vazio] }) });
+    await _planFetch(token, sessao, _planUrlAba(item, aba, `${idCol}${ex.linha}`), { method: 'PATCH', body: JSON.stringify({ values: [['']] }) });
+    res.limpas++;
+  }
+}
 /* ===== Checkpoint automático de divergência (pedido Tiago 06/12/2026 —
    avaliação BPO: "um checkpoint automático comparando os totais a cada sync,
    não depender de alguém notar visualmente") =====
@@ -74074,6 +74311,12 @@ async function planilhaSincronizar(manual) {
   try {
     const [d, c, r] = await Promise.all([dbLerComEtag('Despesas', true), dbLerComEtag('ContasPagar', true), dbLerComEtag('Receitas', true)]);
     if (!d.sucesso || !c.sucesso || !r.sucesso) throw new Error('não consegui ler Despesas/Contas/Receitas agora');
+    // Fontes de Medição (pedido 07/12/2026) — não bloqueiam a sync principal
+    // se falharem (mesmo padrão de defesa de _planSincronizarContratos).
+    const [medGenericas, medObras, medCmed, medCghrv] = await Promise.all([
+      dbLer('Medicoes').catch(() => []), dbLer('MedicoesEnergisa').catch(() => []),
+      dbLer('MedicoesContratosEnergisa').catch(() => []), dbLer('ProjetoCGHRioVermelho').catch(() => []),
+    ]);
     token = await getOneDriveToken();
     if (!token) throw new Error('sem sessão Microsoft');
     item = await _planResolverItem(token);
@@ -74089,6 +74332,10 @@ async function planilhaSincronizar(manual) {
     await _planSincronizarAba(token, sessao, item, PLAN_SYNC.abas.saidas, des.saidas, res);
     await _planSincronizarAba(token, sessao, item, PLAN_SYNC.abas.receitas, des.receitas, res);
     await _planSincronizarAba(token, sessao, item, PLAN_SYNC.abas.transf, des.transf, res);
+    try {
+      const desMedicao = _planDesejadasMedicoes(_planMedicoesUnificadas(medGenericas, medObras, medCmed, medCghrv));
+      await _planSincronizarMedicoes(token, sessao, item, desMedicao, res);
+    } catch (e) { console.warn('[Planilha] sync de Medição falhou (não bloqueia o resto):', e); }
     try { await _planSincronizarContratos(token, sessao, item, res); } catch (e) { console.warn('[Planilha] status contratos', e); }
     try { await _planChecarTotais(token, sessao, item, des, res); } catch (e) { console.warn('[Planilha] checkpoint de totais falhou (não bloqueia a sync):', e); }
     try { await _planCorrigirFormulasFixas(token, sessao, item, res); } catch (e) { console.warn('[Planilha] correção de fórmula fixa falhou (não bloqueia a sync):', e); }
@@ -74133,6 +74380,7 @@ async function planilhaSincronizar(manual) {
         if (mudou || manual) showSyncStatus('📊 Planilha financeira: ' + (mudou ? [res.novas && res.novas + ' nova(s)', res.atualizadas && res.atualizadas + ' atualizada(s)', res.limpas && res.limpas + ' removida(s)'].filter(Boolean).join(', ') : 'já estava em dia'), 'ok', 4000);
       }
       if (res.formulasCorrigidas) showSyncStatus('🛠️ Corrigi ' + res.formulasCorrigidas + ' fórmula(s) de alcance fixo em 💸 Saídas (K1/T1) — agora somam a coluna inteira, sem risco de lançamento futuro cair fora da conta.', 'ok', 9000);
+      if (res.corrigidasNA) showSyncStatus('🛠️ Corrigi ' + res.corrigidasNA + ' linha(s) de Centro de Custo Consolidado em 📐 Medição — Nº ajustado para "N/A" (BM não se aplica a Consolidado).', 'ok', 9000);
     }
   }
   if (res.erro && !manual) setTimeout(() => planilhaAgendarSync(), 120000);
