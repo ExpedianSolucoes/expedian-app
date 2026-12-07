@@ -73532,7 +73532,10 @@ const PLAN_SYNC = {
     // Transferências) — o APP NUNCA escreve nelas. K ("Contrato Faturado")
     // também fica fora: é um campo específico de faturamento sem
     // equivalente limpo no APP hoje. idCol U é novo (coluna livre).
-    medicao:  { nome: '📐 Medição', idCol: 'U', limpar: ['A','B','C','D','E','F','G','H','I','J'] }
+    // 07/12/2026: inserida coluna "Observação" logo após D (Descrição) —
+    // ver _planGarantirColunaObservacao. Isso empurrou tudo que vinha depois
+    // 1 coluna pra direita (idCol U virou V; limpar ganhou a letra K).
+    medicao:  { nome: '📐 Medição', idCol: 'V', limpar: ['A','B','C','D','E','F','G','H','I','J','K'] }
   },
   tabelas: ['Despesas', 'ContasPagar', 'Receitas']
 };
@@ -74132,20 +74135,20 @@ function _planMedicoesUnificadas(generico, obras, cmedList, cghrvList) {
     if (CC_CONSOLIDADO_MED_NA.includes(cc)) return; // Consolidado: BM não se aplica, sempre N/A
     const numero = medGeralNumeroNormalizado(m.NumMedicao);
     if (!numero) return;
-    out.push({ ccId: cc, numero, descricao: m.Descricao || m.Title || '', valor: Number(m.Valor) || 0, empresa: m.Empresa || '',
+    out.push({ ccId: cc, numero, descricao: m.Descricao || m.Title || '', observacao: m.Obs || '', valor: Number(m.Valor) || 0, empresa: m.Empresa || '',
       dataElaboracao: (m.Created || '').slice(0, 10), dataEnvio: '', dataAprovacao: '', dataFaturamento: '' });
   });
   (obras || []).forEach(m => {
     const numero = _medNumeroBMdoRegistroObras(m);
     if (!numero || numero === '—') return;
-    out.push({ ccId: 'CC-EXP-002', numero: medGeralNumeroNormalizado(numero), descricao: _mgbIdentificacao(m) || m.Title || '', valor: Number(m.Valor) || 0,
+    out.push({ ccId: 'CC-EXP-002', numero: medGeralNumeroNormalizado(numero), descricao: _mgbIdentificacao(m) || m.Title || '', observacao: m.Obs || '', valor: Number(m.Valor) || 0,
       empresa: 'Expedian', dataElaboracao: m.DataElaboracao || '', dataEnvio: m.DataEnvio || '', dataAprovacao: m.DataAprovacao || '', dataFaturamento: m.DataFaturamento || '' });
   });
   (cmedList || []).forEach(m => {
     const cc = PLAN_MED_CC_CMED[m.ContratoChave]; if (!cc) return;
     const numero = medGeralNumeroNormalizado(m.NumeroBM);
     if (!numero) return;
-    out.push({ ccId: cc, numero, descricao: m.Descricao || '', valor: Number(m.Valor) || 0, empresa: 'Expedian',
+    out.push({ ccId: cc, numero, descricao: m.Descricao || '', observacao: m.Obs || '', valor: Number(m.Valor) || 0, empresa: 'Expedian',
       dataElaboracao: m.DataElaboracao || '', dataEnvio: m.DataEnvio || '', dataAprovacao: m.DataAprovacao || '', dataFaturamento: m.DataFaturamento || '' });
   });
   (cghrvList || []).filter(r => r && r.tipo === 'bm').forEach(b => {
@@ -74167,12 +74170,13 @@ function _planLinhaMedicao(m, cc) {
     B: cc ? (cc.id + ' · ' + cc.contrato) : m.ccId,
     C: m.empresa || (cc ? cc.empresa : '') || '',
     D: m.descricao || '',
-    E: valor || '',
-    F: valor > 0 ? 'Sim' : 'Não',
-    G: _planSerial(m.dataElaboracao),
-    H: _planSerial(m.dataEnvio),
-    I: _planSerial(m.dataAprovacao),
-    J: _planSerial(m.dataFaturamento),
+    E: m.observacao || '', // coluna nova (pedido Tiago 07/12/2026) — vem do campo Obs de obras/cmed
+    F: valor || '',
+    G: valor > 0 ? 'Sim' : 'Não',
+    H: _planSerial(m.dataElaboracao),
+    I: _planSerial(m.dataEnvio),
+    J: _planSerial(m.dataAprovacao),
+    K: _planSerial(m.dataFaturamento),
   };
 }
 function _planDesejadasMedicoes(lista) {
@@ -74183,8 +74187,28 @@ function _planDesejadasMedicoes(lista) {
   }
   return mapa;
 }
+// Insere (uma única vez) a coluna "Observação" logo após D (Descrição),
+// empurrando E em diante 1 coluna pra direita — pedido Tiago 07/12/2026.
+// Usa o endpoint nativo de insert do Graph (shift:'Right'), que é o mesmo
+// motor de cálculo do Excel: fórmulas que referenciam células deslocadas
+// (inclusive de outras abas, tipo as COUNTIFS que leem 💰 Receitas) são
+// ajustadas sozinhas, igual um Inserir Coluna manual no Excel. Idempotente:
+// se E2 já for "Observação", não faz nada.
+async function _planGarantirColunaObservacao(token, sessao, item, aba) {
+  const r = await _planFetch(token, sessao, _planUrlAba(item, aba, 'E2') + '?$select=values');
+  if (!r.ok) throw new Error('falha ao checar coluna Observação em ' + aba + ' (' + r.status + ')');
+  const atual = ((await r.json()).values || [['']])[0][0];
+  if (atual === 'Observação') return false;
+  const ins = await _planFetch(token, sessao, _planUrlAba(item, aba, 'E:E') + '/insert', { method: 'POST', body: JSON.stringify({ shift: 'Right' }) });
+  if (!ins.ok) throw new Error('falha ao inserir coluna Observação em ' + aba + ' (' + ins.status + ')');
+  const w = await _planFetch(token, sessao, _planUrlAba(item, aba, 'E2'), { method: 'PATCH', body: JSON.stringify({ values: [['Observação']] }) });
+  if (!w.ok) throw new Error('falha ao gravar cabeçalho da coluna Observação em ' + aba + ' (' + w.status + ')');
+  return true;
+}
 async function _planSincronizarMedicoes(token, sessao, item, desejadas, res) {
   const cfg = PLAN_SYNC.abas.medicao, aba = cfg.nome, idCol = cfg.idCol;
+  const colunaInserida = await _planGarantirColunaObservacao(token, sessao, item, aba);
+  if (colunaInserida) res.colunaObsInserida = true;
   const ids = await _planLerColuna(token, sessao, item, aba, idCol);
   const colA = await _planLerColuna(token, sessao, item, aba, 'A');
   const colB = await _planLerColuna(token, sessao, item, aba, 'B');
@@ -74220,7 +74244,7 @@ async function _planSincronizarMedicoes(token, sessao, item, desejadas, res) {
   let ultima = 2;
   colB.forEach((v, i) => { if (i >= 2 && v !== '' && v != null) ultima = i + 1; });
   for (const { linha } of existentes.values()) ultima = Math.max(ultima, linha);
-  const COLS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+  const COLS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K'];
   for (const [chave, celulas] of desejadas) {
     const h = _planHash(celulas), ex = existentes.get(chave);
     existentes.delete(chave);
@@ -74228,14 +74252,14 @@ async function _planSincronizarMedicoes(token, sessao, item, desejadas, res) {
     const adotada = !ex && manualPorChave.has(chave);
     const linha = ex ? ex.linha : (adotada ? manualPorChave.get(chave) : ++ultima);
     const vals = COLS.map(L => Object.prototype.hasOwnProperty.call(celulas, L) ? celulas[L] : null);
-    const w = await _planFetch(token, sessao, _planUrlAba(item, aba, `A${linha}:J${linha}`), { method: 'PATCH', body: JSON.stringify({ values: [vals] }) });
+    const w = await _planFetch(token, sessao, _planUrlAba(item, aba, `A${linha}:K${linha}`), { method: 'PATCH', body: JSON.stringify({ values: [vals] }) });
     if (!w.ok) throw new Error('falha ao gravar 📐 Medição linha ' + linha + ' (' + w.status + ')');
     await _planFetch(token, sessao, _planUrlAba(item, aba, `${idCol}${linha}`), { method: 'PATCH', body: JSON.stringify({ values: [[chave + ' · ' + h]] }) });
     if (ex) res.atualizadas++; else if (adotada) res.adotadas = (res.adotadas || 0) + 1; else res.novas++;
   }
   for (const [, ex] of existentes) {
     const vazio = COLS.map(() => '');
-    await _planFetch(token, sessao, _planUrlAba(item, aba, `A${ex.linha}:J${ex.linha}`), { method: 'PATCH', body: JSON.stringify({ values: [vazio] }) });
+    await _planFetch(token, sessao, _planUrlAba(item, aba, `A${ex.linha}:K${ex.linha}`), { method: 'PATCH', body: JSON.stringify({ values: [vazio] }) });
     await _planFetch(token, sessao, _planUrlAba(item, aba, `${idCol}${ex.linha}`), { method: 'PATCH', body: JSON.stringify({ values: [['']] }) });
     res.limpas++;
   }
@@ -74381,6 +74405,7 @@ async function planilhaSincronizar(manual) {
       }
       if (res.formulasCorrigidas) showSyncStatus('🛠️ Corrigi ' + res.formulasCorrigidas + ' fórmula(s) de alcance fixo em 💸 Saídas (K1/T1) — agora somam a coluna inteira, sem risco de lançamento futuro cair fora da conta.', 'ok', 9000);
       if (res.corrigidasNA) showSyncStatus('🛠️ Corrigi ' + res.corrigidasNA + ' linha(s) de Centro de Custo Consolidado em 📐 Medição — Nº ajustado para "N/A" (BM não se aplica a Consolidado).', 'ok', 9000);
+      if (res.colunaObsInserida) showSyncStatus('🛠️ Inseri a coluna "Observação" em 📐 Medição (logo após Descrição) — a partir de agora ela é preenchida automaticamente com as observações já registradas em cada BM.', 'ok', 9000);
     }
   }
   if (res.erro && !manual) setTimeout(() => planilhaAgendarSync(), 120000);
