@@ -25343,6 +25343,83 @@ function cmedAtualizarBloco(chave, scrollTopo) {
   }
 }
 
+/* -- Consolidação automática de Coleta de Resíduos pro BM (pedido Tiago
+   07/12/2026: "como eu faço para consolidar o coleta no mes e fechar o BM,
+   que nao esta aparecendo nada pra mim" — até aqui o formulário de Nova
+   Medição não tinha NENHUMA ligação automática com o Checklist de Coleta;
+   a pessoa tinha que somar os kg manualmente e digitar item por item, por
+   isso "não aparecia nada" pronto pra ela. Só vale pros 2 contratos de
+   Coleta de Resíduos (CLM108942 Sul / CLM108943 Centro) e só numa Medição
+   NOVA (nunca reaplica numa já salva, mesmo cuidado já documentado pro
+   preenchimento manual). Usa a MESMA regra de preço por classe e de
+   Acionamento Mensal já confirmada com o Tiago (ver BM01/02 lançados
+   manualmente em 27/10 e 07/12/2026): lista-base de municípios
+   Ariquemes/Jaru/Ouro Preto do Oeste/Ji-Paraná, gatilho = 1 coleta fora da
+   lista no mês, Regional Sul é SEMPRE devido (nunca passa pelos 4
+   municípios-base). -- */
+const CMED_MUNICIPIOS_BASE_ACIONAMENTO = ['ariquemes', 'jaru', 'ouro preto', 'ji-parana', 'ji parana'];
+function _cmedLocalForaBase(local) {
+  const norm = String(local || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return !CMED_MUNICIPIOS_BASE_ACIONAMENTO.some(c => norm.includes(c));
+}
+async function cmedConsolidarColeta() {
+  const d = window._cmedData;
+  const chave = d.contratoChave;
+  const regional = PROJETOS_ENERGISA_CLM_REGIONAL[chave];
+  if (!regional) { showToast('⚠️ Consolidação automática só existe pros contratos de Coleta de Resíduos (CLM108942/CLM108943).'); return; }
+  if (!d.periodoReferencia) { showToast('⚠️ Preencha o "Período de referência" (mês/ano) antes de consolidar.'); return; }
+  showSyncStatus('Buscando coletas do período...');
+  let lista = [];
+  try { lista = await dbLer('ChecklistColeta'); } catch (e) {}
+  if (!Array.isArray(lista) || !lista.length) lista = window._colHistorico || [];
+  const registros = lista.filter(r => r.regional === regional && String(r.data || '').slice(0, 7) === d.periodoReferencia);
+  if (!registros.length) {
+    showSyncStatus('Nenhuma coleta encontrada', 'err', 4000);
+    showToast('⚠️ Nenhuma coleta registrada na Regional ' + (regional === 'sul' ? 'Sul' : 'Centro') + ' em ' + cmedLabelMes(d.periodoReferencia) + '.');
+    return;
+  }
+  const escopo = ESCOPO_CONTRATUAL_ENERGISA[chave] || [];
+  const escopoPorCodigo = {}; escopo.forEach(e => { escopoPorCodigo[e.codigo] = e; });
+  const rcDesc = r => 'RC ' + (r.num || '?') + ' — ' + (r.local || 'Sem local');
+
+  const compClasseI = registros.filter(r => (r.c1Kg || 0) > 0).map(r => ({ desc: rcDesc(r), quanti: r.c1Kg, unid: 'KG' }));
+  const totalC1 = Math.round(registros.reduce((s, r) => s + (r.c1Kg || 0), 0) * 100) / 100;
+  const compClasseII = registros.filter(r => (r.c2Kg || 0) > 0).map(r => ({ desc: rcDesc(r), quanti: r.c2Kg, unid: 'KG' }));
+  const totalC2 = Math.round(registros.reduce((s, r) => s + (r.c2Kg || 0), 0) * 100) / 100;
+
+  const devidoMensal = regional === 'sul' || registros.some(r => _cmedLocalForaBase(r.local));
+  const comPedagio = registros.filter(r => r.pedagioHouve && (r.pedagioValor || 0) > 0);
+  const totalPedagio = Math.round(comPedagio.reduce((s, r) => s + (r.pedagioValor || 0), 0) * 100) / 100;
+
+  const eI = escopoPorCodigo.classeI, eII = escopoPorCodigo.classeII, eM = escopoPorCodigo.mensal, eP = escopoPorCodigo.pedagio;
+  const itensNovos = [
+    { codigo: 'classeI', desc: eI ? eI.descricao : 'Coleta e destinação — Resíduo Classe I', obs: '', quanti: totalC1, unid: eI ? eI.unidade : 'KG', valorUnit: eI ? eI.valorUnitario : 0, subitens: [], composicao: compClasseI },
+    { codigo: 'classeII', desc: eII ? eII.descricao : 'Coleta e destinação — Resíduo Classe II', obs: '', quanti: totalC2, unid: eII ? eII.unidade : 'KG', valorUnit: eII ? eII.valorUnitario : 0, subitens: [], composicao: compClasseII },
+  ];
+  if (devidoMensal && eM) {
+    itensNovos.push({ codigo: 'mensal', desc: eM.descricao, obs: '', quanti: 1, unid: eM.unidade, valorUnit: eM.valorUnitario, subitens: [], composicao: [] });
+  }
+  if (totalPedagio > 0 && eP) {
+    itensNovos.push({
+      codigo: 'pedagio', desc: eP.descricao, obs: '', quanti: 1, unid: eP.unidade || 'MÊS', valorUnit: totalPedagio,
+      subitens: [], pedagioLinhas: [],
+      composicao: comPedagio.map(r => ({ desc: rcDesc(r) + ' (pedágio)', quanti: null, unid: '', valor: r.pedagioValor })),
+    });
+  }
+  d.itens = itensNovos;
+  const rcsUsados = [...new Set(registros.map(r => 'RC ' + (r.num || '?')))].sort((a, b) => (parseFloat(a.slice(3)) || 0) - (parseFloat(b.slice(3)) || 0));
+  d.obsGeral = 'Fechamento de ' + cmedLabelMes(d.periodoReferencia).toLowerCase() + ' a partir dos RCs lançados (' + rcsUsados.join(', ') + ').';
+  if (!d.numeroBM) {
+    const existentes = (window._cmedHistorico || []).filter(m => m.ContratoChave === chave).map(m => parseInt(m.NumeroBM, 10)).filter(n => !isNaN(n));
+    const proximo = existentes.length ? Math.max(...existentes) + 1 : 1;
+    d.numeroBM = String(proximo).padStart(2, '0');
+  }
+  if (!d.data) d.data = new Date().toISOString().slice(0, 10);
+  cmedAtualizarBloco(chave, false);
+  showSyncStatus('Consolidado!', 'ok', 4000);
+  showToast('🧮 Consolidado a partir de ' + registros.length + ' coleta(s): Classe I ' + totalC1.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) + ' kg, Classe II ' + totalC2.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) + ' kg' + (devidoMensal ? ' + Acionamento Mensal' : '') + (totalPedagio > 0 ? ' + Pedágio R$ ' + totalPedagio.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '') + '. Confira os valores e o Nº do BM antes de salvar.');
+}
+
 function cmedNovoForm(chave) {
   window._cmedData = {
     contratoChave: chave, numeroBM: '', data: '', status: 'Enviada', numeroOS: '', obsGeral: '',
@@ -26181,6 +26258,18 @@ function cmedHtmlForm() {
       </div>
     </div>
   </div>
+
+  ${(!window._cmedRegistroAtualId && (chave === 'clm108942' || chave === 'clm108943')) ? `
+  <div class="card" style="margin-bottom:16px;background:var(--surface2);border:1px dashed var(--brand-brown,#3F261F)">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+      <div>
+        <div style="font-weight:700;font-size:.82rem">🧮 Consolidar Coleta do Mês</div>
+        <div style="font-size:.74rem;color:var(--text-muted);margin-top:2px">Preencha o "Período de referência" acima e clique aqui — soma automaticamente Classe I/Classe II de todas as coletas dessa Regional no mês (puxado do Checklist de Coleta), aplica o Acionamento Mensal e o Pedágio se devidos, e já monta os itens abaixo pra você só conferir.</div>
+      </div>
+      <button type="button" class="btn-primary" style="flex-shrink:0" onclick="cmedConsolidarColeta()">🧮 Consolidar</button>
+    </div>
+  </div>
+  ` : ''}
 
   ${medicaoPrazosCamposHtml(d, 'cmedCampo', d.seccionada)}
 
