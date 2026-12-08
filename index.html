@@ -6482,7 +6482,7 @@ function prestFiltrarSubcategorias(texto) {
   if (!dd) return;
   const t = (texto||'').trim().toLowerCase();
   const todas = [];
-  RD_CATEGORIAS.forEach(cat => rdSubcategoriasDe(cat).forEach(sub => todas.push({ sub, cat })));
+  RD_CATEGORIAS_DESPESAS.forEach(cat => rdSubcategoriasDeDespesas(cat).forEach(sub => todas.push({ sub, cat })));
   let matches = t ? todas.filter(x => x.sub.toLowerCase().includes(t)) : todas;
   matches = matches.slice(0, 40);
   let html = matches.map(x => {
@@ -6509,7 +6509,7 @@ function prestSelecionarSubcategoria(sub) {
 }
 /* -- Campo Veículo na Prestação de Contas: mostra quando a subcategoria é
    custo de veículo; obrigatório para combustível e manutenção. -- */
-function prestEhSubVeiculo(sub) { return typeof frotaEhCustoVeiculo === 'function' && !!sub && frotaEhCustoVeiculo({ Subcategoria: sub, Categoria: (typeof rdCategoriaDeSubcategoria === 'function' ? rdCategoriaDeSubcategoria(sub) : '') }); }
+function prestEhSubVeiculo(sub) { return typeof frotaEhCustoVeiculo === 'function' && !!sub && frotaEhCustoVeiculo({ Subcategoria: sub, Categoria: (typeof rdCategoriaDeSubcategoriaDespesas === 'function' ? rdCategoriaDeSubcategoriaDespesas(sub) : '') }); }
 function prestFrotaObrig(sub) { return /combust|manuten/i.test(sub || ''); }
 function prestFrotaToggle() {
   const sub = (document.getElementById('prest_subcategoria') || {}).value || '';
@@ -6541,7 +6541,7 @@ function prestFiltrarCategorias(texto) {
   const dd = document.getElementById('prest_categoria_dropdown');
   if (!dd) return;
   const t = (texto||'').trim().toLowerCase();
-  let matches = t ? RD_CATEGORIAS.filter(c => c.toLowerCase().includes(t)) : RD_CATEGORIAS;
+  let matches = t ? RD_CATEGORIAS_DESPESAS.filter(c => c.toLowerCase().includes(t)) : RD_CATEGORIAS_DESPESAS;
   let html = matches.map(c => {
     const esc = String(c).replace(/'/g,"\\'");
     return '<div onclick="prestSelecionarCategoria(\''+esc+'\')" style="padding:8px 12px;cursor:pointer;font-size:.82rem;border-bottom:1px solid var(--border)" ' +
@@ -6565,7 +6565,7 @@ function prestAtualizarCategoriaPorSubcategoria() {
   const catHid = document.getElementById('prest_categoria');
   const catInp = document.getElementById('prest_categoria_input');
   if (!catHid) return;
-  const cat = rdCategoriaDeSubcategoria(sub);
+  const cat = rdCategoriaDeSubcategoriaDespesas(sub);
   if (cat) { catHid.value = cat; if (catInp) catInp.value = cat; }
 }
 
@@ -7139,8 +7139,8 @@ async function pcEditarPrestacao(id) {
   set('prest_descricao', r.Observacoes || r.NumeroNF || '');
   set('prest_subcategoria', r.Subcategoria);
   set('prest_subcategoria_input', r.Subcategoria);
-  set('prest_categoria', r.Categoria || rdCategoriaDeSubcategoria(r.Subcategoria));
-  set('prest_categoria_input', r.Categoria || rdCategoriaDeSubcategoria(r.Subcategoria));
+  set('prest_categoria', r.Categoria || rdCategoriaDeSubcategoriaDespesas(r.Subcategoria));
+  set('prest_categoria_input', r.Categoria || rdCategoriaDeSubcategoriaDespesas(r.Subcategoria));
   try {
     prestFrotaToggle();
     if (r.Veiculo) { const fv = frotaPorTexto(r.Veiculo); if (fv) set('prest_frota_veic', fv.placa); else { set('prest_frota_veic', '_outro'); set('prest_frota_veic_outro', r.Veiculo); } prestFrotaVeicMudou(); }
@@ -7748,7 +7748,7 @@ async function pcAbrirVisualizar(id) {
         <div class="form-row">
           <div class="form-group">
             <label>Centro de Custo / Contrato</label>
-            <select id="pcv_cc">
+            <select id="pcv_cc" onchange="pcvAtualizarMedicaoPorCC(this.value)">
               <option value="${(i.CentroCusto||'').replace(/"/g,'&quot;')}">${i.CentroCusto || 'Selecione...'}</option>
               ${ccsDisp.filter(c => c !== i.CentroCusto).map(c => `<option>${c}</option>`).join('')}
             </select>
@@ -7760,7 +7760,8 @@ async function pcAbrirVisualizar(id) {
         </div>
         <div class="form-group" style="margin-bottom:10px">
           <label>Nº Medição</label>
-          <input type="text" id="pcv_medicao" value="${(i.NumMedicao||'').replace(/"/g,'&quot;')}" placeholder="Opcional">
+          <input type="text" id="pcv_medicao" value="${(i.NumMedicao||'').replace(/"/g,'&quot;')}" placeholder="Opcional" oninput="bmMostrarDescricao(document.getElementById('pcv_medicao_hint'),this.value)">
+          <div id="pcv_medicao_hint" style="font-size:.68rem;color:var(--text-muted);margin-top:3px"></div>
         </div>
         ${aprovDivccBlocoHtml('pcv')}
         <div style="font-size:.68rem;color:var(--text-muted);margin-bottom:10px">Se o contrato, o valor ou a medição deste lançamento não estiverem corretos, ajuste aqui — a correção é salva junto com a aprovação.</div>
@@ -7863,7 +7864,22 @@ async function pcAbrirVisualizar(id) {
     const chk = document.getElementById('pcv_tem_divisaocc');
     if (chk) { chk.checked = true; aprovDivccToggle('pcv'); }
   }
+  const pcvCcEl = document.getElementById('pcv_cc');
+  if (pcvCcEl) pcvAtualizarMedicaoPorCC(pcvCcEl.value);
   prestFrentePreencherAlertasModal(i);
+}
+
+/* -- Atualiza o hint "do que se trata o BM" (pcv_medicao_hint) quando o
+   Centro de Custo/Contrato escolhido na aprovação de Prestação de Contas
+   muda — reaproveita bmMostrarDescricao (mesmo padrão já usado em outras
+   telas com Nº Medição). -- */
+function pcvAtualizarMedicaoPorCC(cc) {
+  const hint = document.getElementById('pcv_medicao_hint');
+  const campo = document.getElementById('pcv_medicao');
+  if (!hint) return;
+  hint.dataset.ccId = cc ? _ccIdPuro(cc) : '';
+  hint.dataset.textoBase = '';
+  bmMostrarDescricao(hint, campo ? campo.value : '');
 }
 
 async function pcConfirmarPagamento(id) {
@@ -9665,8 +9681,6 @@ function pagePagar() {
     <input type="text" id="pag_filtro_fornecedor" placeholder="Fornecedor..." oninput="dbDebounce('carregarContasPagar')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);min-width:140px">
     <input type="text" id="pag_filtro_cc" placeholder="Centro de custo..." oninput="dbDebounce('carregarContasPagar')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);min-width:140px">
     <input type="number" id="pag_filtro_valor_exato" placeholder="Valor exato" title="Buscar por valor exato — casa tanto o valor da parcela quanto o valor total do parcelamento" oninput="dbDebounce('carregarContasPagar')" style="width:100px;padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface)">
-    <input type="number" id="pag_filtro_valor_min" placeholder="Valor mín." title="Casa tanto o valor da parcela quanto o valor total do parcelamento" oninput="dbDebounce('carregarContasPagar')" style="width:100px;padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface)">
-    <input type="number" id="pag_filtro_valor_max" placeholder="Valor máx." title="Casa tanto o valor da parcela quanto o valor total do parcelamento" oninput="dbDebounce('carregarContasPagar')" style="width:100px;padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface)">
     <select id="filtro-status-pagar" onchange="PAG_FILTRO_KPI='';carregarContasPagar()" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);cursor:pointer">
       <option value="">Todos os status</option>
       <option value="Pendente">A vencer</option>
@@ -11496,7 +11510,7 @@ function pagAtualizarCategoriaPorSubcategoria() {
   const catHid = document.getElementById('pag_categoria');
   const catInp = document.getElementById('pag_categoria_input');
   if (!catHid) return;
-  const cat = rdCategoriaDeSubcategoria(sub);
+  const cat = rdCategoriaDeSubcategoriaDespesas(sub);
   if (cat) { catHid.value = cat; if (catInp) catInp.value = cat; }
 }
 
@@ -11509,7 +11523,7 @@ function pagFiltrarSubcategorias(texto) {
   if (!dd) return;
   const t = (texto||'').trim().toLowerCase();
   const todas = [];
-  RD_CATEGORIAS.forEach(cat => rdSubcategoriasDe(cat).forEach(sub => todas.push({ sub, cat })));
+  RD_CATEGORIAS_DESPESAS.forEach(cat => rdSubcategoriasDeDespesas(cat).forEach(sub => todas.push({ sub, cat })));
   let matches = t ? todas.filter(x => x.sub.toLowerCase().includes(t)) : todas;
   matches = matches.slice(0, 40);
   let html = matches.map(x => {
@@ -11542,7 +11556,7 @@ function pagFiltrarCategorias(texto) {
   const dd = document.getElementById('pag_categoria_dropdown');
   if (!dd) return;
   const t = (texto||'').trim().toLowerCase();
-  let matches = t ? RD_CATEGORIAS.filter(c => c.toLowerCase().includes(t)) : RD_CATEGORIAS;
+  let matches = t ? RD_CATEGORIAS_DESPESAS.filter(c => c.toLowerCase().includes(t)) : RD_CATEGORIAS_DESPESAS;
   let html = matches.map(c => {
     const esc = String(c).replace(/'/g,"\\'");
     return '<div onclick="pagSelecionarCategoria(\''+esc+'\')" style="padding:8px 12px;cursor:pointer;font-size:.82rem;border-bottom:1px solid var(--border)" ' +
@@ -11881,7 +11895,7 @@ async function pagAbrirVisualizar(id) {
       <div style="margin-top:16px;padding:14px;background:var(--surface2);border-radius:10px">
         <div style="font-weight:700;font-size:.82rem;margin-bottom:10px">✅ Confirmar e Agendar Pagamento</div>
         <div class="form-group" style="margin-bottom:10px"><label>Data Agendada de Pagamento</label><input type="date" id="pagv_data_agendada" value="${i.Vencimento||''}"></div>
-        <div class="form-group" style="margin-bottom:10px"><label>Nº Medição</label><input type="text" id="pagv_medicao" value="${(i.NumMedicao||'').replace(/"/g,'&quot;')}" placeholder="Opcional"></div>
+        <div class="form-group" style="margin-bottom:10px"><label>Nº Medição</label><input type="text" id="pagv_medicao" value="${(i.NumMedicao||'').replace(/"/g,'&quot;')}" placeholder="Opcional" oninput="bmMostrarDescricao(document.getElementById('pagv_medicao_hint'),this.value)"><div id="pagv_medicao_hint" data-cc-id="${(i.CentroCusto?_ccIdPuro(i.CentroCusto):'').replace(/"/g,'&quot;')}" style="font-size:.68rem;color:var(--text-muted);margin-top:3px"></div></div>
         ${aprovDivccBlocoHtml('pagv')}
         <div style="display:flex;gap:8px">
           <button class="btn-primary" id="pagv-btn-confirmar" style="flex:1" onclick="pagConfirmarAgendamento(${id})">✅ Confirmar e Agendar</button>
@@ -11976,6 +11990,9 @@ async function pagAbrirVisualizar(id) {
     const chk = document.getElementById('pagv_tem_divisaocc');
     if (chk) { chk.checked = true; aprovDivccToggle('pagv'); }
   }
+  const pagvMedEl = document.getElementById('pagv_medicao');
+  const pagvMedHint = document.getElementById('pagv_medicao_hint');
+  if (pagvMedEl && pagvMedHint) bmMostrarDescricao(pagvMedHint, pagvMedEl.value);
 }
 
 // Desabilita e coloca um spinner nos botões de ação do modal de
@@ -12535,7 +12552,7 @@ function pagFiltrarKpi(tipo) {
 }
 
 function pagLimparFiltros() {
-  ['pag_filtro_mes','pag_filtro_fornecedor','pag_filtro_cc','pag_filtro_valor_exato','pag_filtro_valor_min','pag_filtro_valor_max','pag_filtro_lancadopor'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
+  ['pag_filtro_mes','pag_filtro_fornecedor','pag_filtro_cc','pag_filtro_valor_exato','pag_filtro_lancadopor'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
   const statusSel = document.getElementById('filtro-status-pagar'); if (statusSel) statusSel.value = '';
   PAG_FILTRO_KPI = '';
   carregarContasPagar();
@@ -16070,12 +16087,12 @@ function renderReceitasTab() {
        Calendário Mensal, tudo dentro da mesma coluna da direita. -->
   <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:stretch;margin-bottom:16px">
     <div style="flex:1.3;min-width:300px;display:flex;flex-direction:column;gap:12px">
-      <div class="kpi-grid" style="margin-bottom:0;align-content:start">
-        <div class="kpi-card blue" id="rc-kpi-card-total" onclick="rcFiltrarKpi('')" style="cursor:pointer" title="Ver todos os lançamentos"><div class="kpi-label">Total de Lançamentos</div><div class="kpi-value" id="rc-kpi-total">—</div><div class="kpi-icon">📑</div></div>
-        <div class="kpi-card green" id="rc-kpi-card-valor" style="cursor:default" title="Soma dos valores filtrados"><div class="kpi-label">Valor Total</div><div class="kpi-value" id="rc-kpi-valor" style="font-size:1.05rem">—</div><div class="kpi-icon">💰</div></div>
-        <div class="kpi-card green" id="rc-kpi-card-recebido" onclick="rcFiltrarKpi('recebido')" style="cursor:pointer" title="Filtrar: recebidas"><div class="kpi-label">Recebidas</div><div class="kpi-value" id="rc-kpi-recebido" style="font-size:1.05rem">—</div><div class="kpi-icon">✅</div></div>
-        <div class="kpi-card red" id="rc-kpi-card-vencido" onclick="rcFiltrarKpi('vencido')" style="cursor:pointer" title="Filtrar: vencidas"><div class="kpi-label">Vencidas</div><div class="kpi-value" id="rc-kpi-vencido" style="font-size:1.05rem">—</div><div class="kpi-icon">⚠️</div></div>
-        <div class="kpi-card amber" id="rc-kpi-card-avencer" onclick="rcFiltrarKpi('avencer')" style="cursor:pointer" title="Filtrar: a receber"><div class="kpi-label">A receber</div><div class="kpi-value" id="rc-kpi-avencer" style="font-size:1.05rem">—</div><div class="kpi-icon">⏳</div></div>
+      <div class="kpi-grid kpi-grid-rd5" style="margin-bottom:0;gap:8px">
+        <div class="kpi-card blue" id="rc-kpi-card-total" onclick="rcFiltrarKpi('')" style="cursor:pointer;padding:8px 10px" title="Ver todos os lançamentos"><div class="kpi-label" style="font-size:.64rem">Total de Lançamentos</div><div class="kpi-value" id="rc-kpi-total" style="font-size:1.1rem">—</div><div class="kpi-icon" style="font-size:1rem;top:8px;right:8px">📑</div></div>
+        <div class="kpi-card green" id="rc-kpi-card-valor" style="cursor:default;padding:8px 10px" title="Soma dos valores filtrados"><div class="kpi-label" style="font-size:.64rem">Valor Total</div><div class="kpi-value" id="rc-kpi-valor" style="font-size:.92rem">—</div><div class="kpi-icon" style="font-size:1rem;top:8px;right:8px">💰</div></div>
+        <div class="kpi-card green" id="rc-kpi-card-recebido" onclick="rcFiltrarKpi('recebido')" style="cursor:pointer;padding:8px 10px" title="Filtrar: recebidas"><div class="kpi-label" style="font-size:.64rem">Recebidas</div><div class="kpi-value" id="rc-kpi-recebido" style="font-size:.92rem">—</div><div class="kpi-icon" style="font-size:1rem;top:8px;right:8px">✅</div></div>
+        <div class="kpi-card red" id="rc-kpi-card-vencido" onclick="rcFiltrarKpi('vencido')" style="cursor:pointer;padding:8px 10px" title="Filtrar: vencidas"><div class="kpi-label" style="font-size:.64rem">Vencidas</div><div class="kpi-value" id="rc-kpi-vencido" style="font-size:.92rem">—</div><div class="kpi-icon" style="font-size:1rem;top:8px;right:8px">⚠️</div></div>
+        <div class="kpi-card amber" id="rc-kpi-card-avencer" onclick="rcFiltrarKpi('avencer')" style="cursor:pointer;padding:8px 10px" title="Filtrar: a receber"><div class="kpi-label" style="font-size:.64rem">A receber</div><div class="kpi-value" id="rc-kpi-avencer" style="font-size:.92rem">—</div><div class="kpi-icon" style="font-size:1rem;top:8px;right:8px">⏳</div></div>
       </div>
       <div class="card" style="margin-bottom:0;flex:1;min-height:110px;display:flex;flex-direction:column">
         <!-- Pedido em 27/09/2026 (3ª rodada): não existe mais select de mês
@@ -16137,6 +16154,10 @@ function renderReceitasTab() {
     </select>
     <input type="text" id="rc_filtro_busca" placeholder="Cliente / descrição / CC / valor bruto ou líquido..." oninput="dbDebounce('carregarReceitas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);min-width:160px">
     <input type="text" id="rc_filtro_nf" placeholder="🧾 Nº NF..." oninput="dbDebounce('carregarReceitas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);width:110px">
+    <select id="rc_filtro_forma" onchange="carregarReceitas()" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);cursor:pointer">
+      <option value="">Toda forma de recebimento</option>
+      ${RC_FORMAS.map(f => `<option>${f}</option>`).join('')}
+    </select>
     <!-- Filtros de Responsável/Conta Bancária/Forma de Recebimento (pedido
          04/10/2026: "as mesma modalidades de pesquisa que tem em despesas
          seja implantada na aba receitas tbm") — mesmos 3 filtros adicionados
@@ -16149,17 +16170,11 @@ function renderReceitasTab() {
     </select>
     <input type="text" id="rc_filtro_banco" placeholder="Conta bancária..." list="rc_filtro_banco_dl" oninput="dbDebounce('carregarReceitas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);min-width:140px">
     <datalist id="rc_filtro_banco_dl">${(window._rdConsolidado ? [...new Set(RD_EMPRESAS.flatMap(e => bancosDaEmpresa(e)))] : bancosDaEmpresa(window._rdEmpresaAtiva || RD_EMPRESAS[0])).map(b => `<option value="${b}">`).join('')}</datalist>
-    <select id="rc_filtro_forma" onchange="carregarReceitas()" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);cursor:pointer">
-      <option value="">Toda forma de recebimento</option>
-      ${RC_FORMAS.map(f => `<option>${f}</option>`).join('')}
-    </select>
     <select id="rc_filtro_status" onchange="RC_FILTRO_KPI='';carregarReceitas()" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);cursor:pointer">
       <option value="">Todos os status</option>
       ${RC_STATUS.map(s => `<option value="${s}">${rcStatusLabel(s)}</option>`).join('')}
     </select>
     <input type="text" inputmode="decimal" id="rc_filtro_valor_exato" placeholder="Valor exato" title="Buscar por valor exato" oninput="rdFormatarMoedaInput(this);dbDebounce('carregarReceitas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);width:100px">
-    <input type="text" inputmode="decimal" id="rc_filtro_valor_min" placeholder="Valor mín." oninput="rdFormatarMoedaInput(this);dbDebounce('carregarReceitas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);width:100px">
-    <input type="text" inputmode="decimal" id="rc_filtro_valor_max" placeholder="Valor máx." oninput="rdFormatarMoedaInput(this);dbDebounce('carregarReceitas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);width:100px">
     <button onclick="rcLimparFiltros()" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);background:transparent;font-size:.76rem;color:var(--text-muted);cursor:pointer">✕ Limpar</button>
   </div>
 
@@ -16407,7 +16422,7 @@ function rcFiltrarKpi(tipo) {
 }
 
 function rcLimparFiltros() {
-  ['rc_filtro_mes','rc_filtro_mes_receb','rc_filtro_categoria','rc_filtro_busca','rc_filtro_nf','rc_filtro_responsavel','rc_filtro_banco','rc_filtro_forma','rc_filtro_status','rc_filtro_valor_exato','rc_filtro_valor_min','rc_filtro_valor_max'].forEach(id => { const e=document.getElementById(id); if(e) e.value=''; });
+  ['rc_filtro_mes','rc_filtro_mes_receb','rc_filtro_categoria','rc_filtro_busca','rc_filtro_nf','rc_filtro_responsavel','rc_filtro_banco','rc_filtro_forma','rc_filtro_status','rc_filtro_valor_exato'].forEach(id => { const e=document.getElementById(id); if(e) e.value=''; });
   window._rcFiltroAnoConsolidado = '';
   RC_FILTRO_KPI = '';
   carregarReceitas();
@@ -19350,6 +19365,20 @@ function renderDespesasTab() {
         ${RD_CATEGORIAS_DESPESAS.map(c => `<option>${c}</option>`).join('')}
       </select>
       <input type="text" id="rd_filtro_busca" placeholder="Fornecedor / serviço / CC..." oninput="dbDebounce('carregarDespesas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);min-width:160px">
+      <!-- Filtro por Forma de Pagamento (pedido 03/10/2026: "tem como colocar tbm
+           nos filtros a forma de pagamento se é pix, boleto cartão de credito") —
+           <select> fechado (não datalist) porque o campo FormaPagamento do
+           lançamento já vem de uma lista fixa de 5 opções (ver "Linha 4c" do
+           formulário, id rd_forma_pgto), então filtro com as mesmas opções em
+           vez de texto livre. -->
+      <select id="rd_filtro_forma_pgto" onchange="carregarDespesas()" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);cursor:pointer">
+        <option value="">Toda forma de pagamento</option>
+        <option value="PIX">PIX</option>
+        <option value="Boleto">Boleto</option>
+        <option value="Cartão de Crédito">Cartão de Crédito</option>
+        <option value="Cartão de Débito">Cartão de Débito</option>
+        <option value="Débito em Conta">Débito em Conta</option>
+      </select>
       <!-- Filtro por Colaborador (pedido 03/10/2026) — campo próprio, separado da
            busca geral de Fornecedor/serviço/CC acima (que já batia em Colaborador
            via .includes(), mas misturado com fornecedor/serviço/CC, sem como isolar
@@ -19367,20 +19396,6 @@ function renderDespesasTab() {
            que ali a lista mistura lançamentos de todas. -->
       <input type="text" id="rd_filtro_banco" placeholder="Conta bancária..." list="rd_filtro_banco_dl" oninput="dbDebounce('carregarDespesas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);min-width:140px">
       <datalist id="rd_filtro_banco_dl">${(window._rdConsolidado ? [...new Set(RD_EMPRESAS.flatMap(e => bancosDaEmpresa(e)))] : bancosDaEmpresa(window._rdEmpresaAtiva || RD_EMPRESAS[0])).map(b => `<option value="${b}">`).join('')}</datalist>
-      <!-- Filtro por Forma de Pagamento (pedido 03/10/2026: "tem como colocar tbm
-           nos filtros a forma de pagamento se é pix, boleto cartão de credito") —
-           <select> fechado (não datalist) porque o campo FormaPagamento do
-           lançamento já vem de uma lista fixa de 5 opções (ver "Linha 4c" do
-           formulário, id rd_forma_pgto), então filtro com as mesmas opções em
-           vez de texto livre. -->
-      <select id="rd_filtro_forma_pgto" onchange="carregarDespesas()" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);cursor:pointer">
-        <option value="">Toda forma de pagamento</option>
-        <option value="PIX">PIX</option>
-        <option value="Boleto">Boleto</option>
-        <option value="Cartão de Crédito">Cartão de Crédito</option>
-        <option value="Cartão de Débito">Cartão de Débito</option>
-        <option value="Débito em Conta">Débito em Conta</option>
-      </select>
       <select id="rd_filtro_status" onchange="RD_FILTRO_KPI='';carregarDespesas()" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);cursor:pointer">
         <option value="">Todos os status</option>
         ${RD_STATUS.map(s => `<option value="${s}">${finStatusLabel(s)}</option>`).join('')}
@@ -19391,8 +19406,6 @@ function renderDespesasTab() {
         <button type="button" id="rd-chip-pendente" onclick="rdFiltrarKpi('pendente')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);background:var(--surface);font-size:.76rem;color:var(--text);cursor:pointer;white-space:nowrap">🟡 A vencer</button>
       </div>
       <input type="text" inputmode="decimal" id="rd_filtro_valor_exato" placeholder="Valor exato" title="Buscar por valor exato" oninput="rdFormatarMoedaInput(this);dbDebounce('carregarDespesas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);width:100px">
-      <input type="text" inputmode="decimal" id="rd_filtro_valor_min" placeholder="Valor mín." oninput="rdFormatarMoedaInput(this);dbDebounce('carregarDespesas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);width:100px">
-      <input type="text" inputmode="decimal" id="rd_filtro_valor_max" placeholder="Valor máx." oninput="rdFormatarMoedaInput(this);dbDebounce('carregarDespesas')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:.78rem;background:var(--surface);width:100px">
       <button onclick="rdLimparFiltros()" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);background:transparent;font-size:.76rem;color:var(--text-muted);cursor:pointer">✕ Limpar</button>
     </div>
     </div>
@@ -20750,7 +20763,7 @@ function rdFiltrarKpi(tipo) {
 }
 
 function rdLimparFiltros() {
-  ['rd_filtro_mes','rd_filtro_dia','rd_filtro_categoria','rd_filtro_busca','rd_filtro_colaborador','rd_filtro_banco','rd_filtro_forma_pgto','rd_filtro_valor_exato','rd_filtro_valor_min','rd_filtro_valor_max'].forEach(id => { const e=document.getElementById(id); if (e) e.value=''; });
+  ['rd_filtro_mes','rd_filtro_dia','rd_filtro_categoria','rd_filtro_busca','rd_filtro_colaborador','rd_filtro_banco','rd_filtro_forma_pgto','rd_filtro_valor_exato'].forEach(id => { const e=document.getElementById(id); if (e) e.value=''; });
   const statusSel = document.getElementById('rd_filtro_status'); if (statusSel) statusSel.value = '';
   window._rdFiltroAnoConsolidado = '';
   RD_FILTRO_KPI = '';
@@ -75685,8 +75698,8 @@ function finSugerirCategoria(texto, prefixo) {
   let melhor = null, melhorScore = 0;
   // Despesas (prefixo 'rd') usa a taxonomia própria (RD_CATEGORIAS_DESPESAS);
   // Contas a Pagar/Prestação de Contas continuam na taxonomia compartilhada (RD_CATEGORIAS).
-  const categorias = prefixo === 'rd' ? RD_CATEGORIAS_DESPESAS : RD_CATEGORIAS;
-  const subsDe = prefixo === 'rd' ? rdSubcategoriasDeDespesas : rdSubcategoriasDe;
+  const categorias = RD_CATEGORIAS_DESPESAS;
+  const subsDe = rdSubcategoriasDeDespesas;
   categorias.forEach(cat => {
     subsDe(cat).forEach(sub => {
       const termos = sub.toLowerCase().replace(/\(.*?\)/g, '').split(/[^a-zà-ú0-9]+/).filter(t => t.length > 3);
