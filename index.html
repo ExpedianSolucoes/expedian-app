@@ -47194,6 +47194,44 @@ function medGeralDespesasTotalCC(ccId, ano) {
   return (_medGeralDespesas || []).filter(d => !ano || String(d.DataLancamento || d.DataPagamento || '').slice(0, 4) === String(ano)).reduce((s, d) => s + medGeralValorParaCC(d, ccId), 0);
 }
 
+// Form de "Novo BM"/lançamento (window._medGeralForm) — extraído pra função
+// própria (pedido Tiago 08/12/2026: clicar "➕ Novo BM" na aba "BMs por
+// contrato" não levava pra lugar nenhum) porque antes só existia dentro do
+// branch "Visão por mês" de pageMedicaoGeral(); como "BMs por contrato" é a
+// visão padrão (_medGeralVisao||'bms'), medGeralAbrirNovoBM() setava o form
+// e re-renderizava, mas medGeralHtmlBMs() nunca olhava pra ele — o clique
+// parecia não fazer nada. Agora as 2 visões chamam esta mesma função.
+function medGeralHtmlFormLancamento() {
+  const f = window._medGeralForm;
+  if (!f) return '';
+  const ccForm = (centrosCustoData || []).find(c => c.id === f.ccId) || null;
+  return `
+  <div class="card" style="margin-bottom:20px;border:2px solid var(--brand-brown,#3F261F)">
+    <div style="font-weight:700;margin-bottom:10px">➕ Lançar medição — ${ccForm ? ccForm.contrato + ' (' + ccForm.cliente + ')' : ''}</div>
+    <div class="form-row-4">
+      <div class="form-group"><label>Período</label><input type="month" value="${f.periodo || ''}" oninput="medGeralCampo('periodo', this.value)"></div>
+      <div class="form-group"><label>Valor Medido</label><input type="text" inputmode="decimal" value="${f.valor || ''}" oninput="medGeralCampo('valor', this.value)" placeholder="Ex: 15000,00"></div>
+      <div class="form-group"><label>Status</label>
+        <select onchange="medGeralCampo('status', this.value)">${MEDGERAL_STATUS_OPCOES.map(s => `<option value="${s}" ${f.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      </div>
+      <div class="form-group"><label>Identificação do BM</label><input type="text" value="${(f.obs || '').replace(/"/g, '&quot;')}" oninput="medGeralCampo('obs', this.value)" placeholder="Do que se trata o BM"></div>
+      <div class="form-group"><label>Nº do BM</label><input type="text" value="${(f.numeroBM || '').replace(/"/g, '&quot;')}" oninput="medGeralCampo('numeroBM', this.value)" placeholder="Ex: 05"></div>
+    </div>
+    <div class="form-group" style="margin-top:8px">
+      <label>🔗 Vincular a uma Receita existente (opcional)</label>
+      <select onchange="medGeralCampo('receitaId', this.value)">
+        <option value="">— Sem vínculo por enquanto —</option>
+        ${medGeralReceitasCandidatas(f.ccId).map(r => `<option value="${r.id}" ${String(f.receitaId) === String(r.id) ? 'selected' : ''}>${r.label.replace(/"/g, '&quot;')}</option>`).join('')}
+      </select>
+      <div style="font-size:.68rem;color:var(--text-muted);margin-top:3px">Se marcar Status "Recebida" sem vincular a uma Receita, a linha fica com um aviso ⚠️ na lista.</div>
+    </div>
+    <div style="display:flex;gap:10px;margin-top:12px">
+      <button class="btn-primary" onclick="medGeralSalvarLancamento()">✅ Salvar</button>
+      <button class="btn-secondary" onclick="medGeralFecharForm()">Cancelar</button>
+    </div>
+  </div>`;
+}
+
 function medGeralHtmlBMs() {
   const clienteFiltro = window._medGeralClienteFiltro || '';
   const contratoFiltro = window._medGeralContratoFiltro || '';
@@ -47250,6 +47288,7 @@ function medGeralHtmlBMs() {
     <div class="kpi-card red"><div class="kpi-label">A receber</div><div class="kpi-value" style="font-size:1.1rem">${fmt(Math.max(tot.faturado - tot.recebido, 0))}</div></div>
     <div class="kpi-card amber"><div class="kpi-label">Despesas · % s/ receita</div><div class="kpi-value" style="font-size:1.1rem">${fmt(tot.desp)} · ${tot.faturado ? (tot.desp / tot.faturado * 100).toFixed(1) : '0'}%</div></div>
   </div>
+  ${medGeralHtmlFormLancamento()}
   ${!cards.length ? `<div class="card" style="text-align:center;color:var(--text-muted);padding:24px">Nenhum BM, receita ou despesa encontrado${ano ? ' em ' + ano : ''} com os filtros atuais.</div>` : ''}
   ${cards.map(({ c, bms: bmsOriginais, despTot }) => {
     const ded = MEDGERAL_CC_DEDICADO[c.id];
@@ -47355,8 +47394,6 @@ function pageMedicaoGeral() {
     despesas: acc.despesas + l.dados.despesas, pendente: acc.pendente + l.dados.pendente,
   }), { medido: 0, recebido: 0, despesas: 0, pendente: 0 });
 
-  const f = window._medGeralForm;
-  const ccForm = f ? (centrosCustoData || []).find(c => c.id === f.ccId) : null;
 
   return `
   <div class="page-header">
@@ -47389,31 +47426,7 @@ function pageMedicaoGeral() {
     <div class="kpi-card red"><div class="kpi-label">Pendente de receber</div><div class="kpi-value" style="font-size:1.1rem">${fmt(totais.pendente)}</div></div>
   </div>
 
-  ${f ? `
-  <div class="card" style="margin-bottom:20px;border:2px solid var(--brand-brown,#3F261F)">
-    <div style="font-weight:700;margin-bottom:10px">➕ Lançar medição — ${ccForm ? ccForm.contrato + ' (' + ccForm.cliente + ')' : ''}</div>
-    <div class="form-row-4">
-      <div class="form-group"><label>Período</label><input type="month" value="${f.periodo || ''}" oninput="medGeralCampo('periodo', this.value)"></div>
-      <div class="form-group"><label>Valor Medido</label><input type="text" inputmode="decimal" value="${f.valor || ''}" oninput="medGeralCampo('valor', this.value)" placeholder="Ex: 15000,00"></div>
-      <div class="form-group"><label>Status</label>
-        <select onchange="medGeralCampo('status', this.value)">${MEDGERAL_STATUS_OPCOES.map(s => `<option value="${s}" ${f.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
-      </div>
-      <div class="form-group"><label>Identificação do BM</label><input type="text" value="${(f.obs || '').replace(/"/g, '&quot;')}" oninput="medGeralCampo('obs', this.value)" placeholder="Do que se trata o BM"></div>
-      <div class="form-group"><label>Nº do BM</label><input type="text" value="${(f.numeroBM || '').replace(/"/g, '&quot;')}" oninput="medGeralCampo('numeroBM', this.value)" placeholder="Ex: 05"></div>
-    </div>
-    <div class="form-group" style="margin-top:8px">
-      <label>🔗 Vincular a uma Receita existente (opcional)</label>
-      <select onchange="medGeralCampo('receitaId', this.value)">
-        <option value="">— Sem vínculo por enquanto —</option>
-        ${medGeralReceitasCandidatas(f.ccId).map(r => `<option value="${r.id}" ${String(f.receitaId) === String(r.id) ? 'selected' : ''}>${r.label.replace(/"/g, '&quot;')}</option>`).join('')}
-      </select>
-      <div style="font-size:.68rem;color:var(--text-muted);margin-top:3px">Se marcar Status "Recebida" sem vincular a uma Receita, a linha fica com um aviso ⚠️ na lista.</div>
-    </div>
-    <div style="display:flex;gap:10px;margin-top:12px">
-      <button class="btn-primary" onclick="medGeralSalvarLancamento()">✅ Salvar</button>
-      <button class="btn-secondary" onclick="medGeralFecharForm()">Cancelar</button>
-    </div>
-  </div>` : ''}
+  ${medGeralHtmlFormLancamento()}
 
   <div style="overflow-x:auto">
     <table style="width:100%;border-collapse:collapse;font-size:.8rem">
