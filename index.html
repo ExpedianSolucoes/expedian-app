@@ -1238,7 +1238,7 @@ const menus = {
     { group: 'sistema', icon: '⚡', label: 'Sistema', children: [
       { id: 'aprovacoes', icon: '✅', label: 'Aprovações' },
       { id: 'docs', icon: '📁', label: 'Gestão Documental' },
-      { id: 'relatorios', icon: '🌿', label: 'Licenciamento' },
+      // { id: 'relatorios', icon: '🌿', label: 'Licenciamento' }, // REMOVIDO DO MENU (pedido Tiago 10/12/2026: "o licenciamento esta em fluxo a parte" — passou a ser controlado fora do APP; módulo/dados preservados, só tirado da navegação)
       { id: 'config', icon: '⚙️', label: 'Configurações' },
     ]},
   ],
@@ -1272,7 +1272,7 @@ const menus = {
       { id: 'aprovacoes', icon: '✅', label: 'Aprovações Pendentes' },
       { id: 'docs', icon: '📁', label: 'Gestão Documental' },
       { id: 'inspecoes', icon: '🔍', label: 'Controle de Inspeções' },
-      { id: 'relatorios', icon: '🌿', label: 'Licenciamento' },
+      // { id: 'relatorios', icon: '🌿', label: 'Licenciamento' }, // REMOVIDO DO MENU (pedido Tiago 10/12/2026 — ver nota no menu da diretoria)
     ]},
   ],
   // -- COLABORADOR --
@@ -35464,6 +35464,15 @@ async function carregarLancamentosServicos() {
     Array.from(window._servLancSelecionados).forEach(id => { if (!idsAtuaisServ.has(id)) window._servLancSelecionados.delete(id); });
   } else { window._servLancSelecionados = new Set(); }
 
+  // Pagamento em lote dos Aprovados (pedido Tiago 10/12/2026): mesma lógica de
+  // poda de seleção, mas sobre uma seleção PRÓPRIA (_servPagSelecionados) e
+  // restrita a quem ainda está "Aprovado" (sai da seleção assim que vira "Pago"
+  // ou deixa de estar no filtro atual).
+  if (window._servPagSelecionados instanceof Set) {
+    const idsAprovadosAtuaisServ = new Set(filtrados.filter(l => servStatusDe(l) === 'Aprovado').map(l => l.Id));
+    Array.from(window._servPagSelecionados).forEach(id => { if (!idsAprovadosAtuaisServ.has(id)) window._servPagSelecionados.delete(id); });
+  } else { window._servPagSelecionados = new Set(); }
+
   const kpisHtml = `
   <div class="kpi-grid" style="margin-bottom:12px">
     <div class="kpi-card blue"><div class="kpi-label">Total de Lançamentos</div><div class="kpi-value">${items.length}</div><div class="kpi-icon">📑</div></div>
@@ -35543,6 +35552,7 @@ async function carregarLancamentosServicos() {
       <option value="">Todos os status</option>
       <option value="Aguardando Aprovação" ${SERV_FILTRO_STATUS==='Aguardando Aprovação'?'selected':''}>Ag. Aprovação</option>
       <option value="Aprovado" ${SERV_FILTRO_STATUS==='Aprovado'?'selected':''}>Aprovado</option>
+      <option value="Pago" ${SERV_FILTRO_STATUS==='Pago'?'selected':''}>Pago</option>
       <option value="Rejeitado" ${SERV_FILTRO_STATUS==='Rejeitado'?'selected':''}>Rejeitado</option>
     </select>
     ${filtroRespHtml}
@@ -35605,25 +35615,43 @@ async function carregarLancamentosServicos() {
   // Pendentes (tudo que ainda não foi aprovado) com o que espera há mais tempo
   // no topo; Aprovados ficam numa seção retrátil separada, pra não poluir a
   // lista do que ainda precisa de atenção.
-  const pendentesServ = filtrados.filter(l => servStatusDe(l) !== 'Aprovado')
+  const pendentesServ = filtrados.filter(l => { const st = servStatusDe(l); return st !== 'Aprovado' && st !== 'Pago'; })
     .sort((a,b) => new Date(a.dataISO||0) - new Date(b.dataISO||0));
   const aprovadosServ = filtrados.filter(l => servStatusDe(l) === 'Aprovado')
     .sort((a,b) => new Date(b.DataAprovacao||b.dataISO||0) - new Date(a.DataAprovacao||a.dataISO||0));
+  // "Pago" (pedido Tiago 10/12/2026): lançamentos Aprovados que já viraram 1
+  // pagamento consolidado em Despesas (ver servConfirmarPagamentoServicos) —
+  // seção própria, só leitura, pra não desaparecer do histórico/Dashboard por
+  // Colaborador/Beneficiário.
+  const pagosServ = filtrados.filter(l => servStatusDe(l) === 'Pago')
+    .sort((a,b) => new Date(b.DataPagamentoServico||b.DataAprovacao||b.dataISO||0) - new Date(a.DataPagamentoServico||a.DataAprovacao||a.dataISO||0));
   const totalPendenteServ = pendentesServ.reduce((s,l) => s + (Number(l.total)||0), 0);
   const totalAprovadoServ = aprovadosServ.reduce((s,l) => s + (Number(l.total)||0), 0);
+  const totalPagoServ = pagosServ.reduce((s,l) => s + (Number(l.total)||0), 0);
 
   const theadServHtml = '<thead><tr>' + (isDirServ ? '<th style="width:26px"><input type="checkbox" id="serv-chk-todos" title="Selecionar todos os \'Aguardando Aprovação\' visíveis" onchange="servToggleTodos(this.checked)"></th>' : '') + '<th>Tipo</th><th>Serviço</th><th>Data</th><th>Qtd</th><th style="text-align:right">Unit.</th><th style="text-align:right">Total</th><th>Responsável</th><th>Beneficiário</th><th>Centro de Custo</th><th>Status</th><th>Ações</th></tr></thead>';
-  const linhaServ = l => {
+  // Cabeçalho irmão, usado nas tabelas de Aprovados/Pagos — mesma estrutura,
+  // mas o checkbox seleciona pra PAGAMENTO (servTogglePagTodos), não aprovação.
+  const theadServAprovadosHtml = '<thead><tr>' + (isDirServ ? '<th style="width:26px"><input type="checkbox" id="serv-chk-pag-todos" title="Selecionar todos os aprovados visíveis" onchange="servTogglePagTodos(this.checked)"></th>' : '') + '<th>Tipo</th><th>Serviço</th><th>Data</th><th>Qtd</th><th style="text-align:right">Unit.</th><th style="text-align:right">Total</th><th>Responsável</th><th>Beneficiário</th><th>Centro de Custo</th><th>Status</th><th>Ações</th></tr></thead>';
+  const linhaServ = (l, modoAprovados) => {
           const st = servStatusDe(l);
-          const stCor = st==='Aprovado'?'green':st==='Rejeitado'?'red':'amber';
+          const stCor = st==='Aprovado'?'green':st==='Pago'?'blue':st==='Rejeitado'?'red':'amber';
           // Aprovação em lote (pedido 08/10/2026): checkbox só nas linhas
           // "Aguardando Aprovação" e só pra quem pode aprovar — mesmo critério
-          // do botão individual "✅ Aprovar" logo abaixo.
-          const podeSelecionarServ = isDirServ && st === 'Aguardando Aprovação';
+          // do botão individual "✅ Aprovar" logo abaixo. Pagamento em lote dos
+          // Aprovados (pedido Tiago 10/12/2026, print do Dashboard por
+          // Colaborador/Beneficiário: "já fiz aprovação individual porém não
+          // tem opção de consolidar e fazer pagamentos para enviar para
+          // despesas") — mesma ideia, mas com seleção PRÓPRIA
+          // (_servPagSelecionados), só nas linhas "Aprovado" da tabela de
+          // Aprovados (modoAprovados=true).
+          const podeSelecionarServ = isDirServ && !modoAprovados && st === 'Aguardando Aprovação';
+          const podeSelecionarPag = isDirServ && modoAprovados && st === 'Aprovado';
           const marcadoServ = podeSelecionarServ && window._servLancSelecionados && window._servLancSelecionados.has(l.Id);
+          const marcadoPag = podeSelecionarPag && window._servPagSelecionados && window._servPagSelecionados.has(l.Id);
           return `
         <tr>
-          ${isDirServ?`<td>${podeSelecionarServ?`<input type="checkbox" class="serv-chk-item" data-id="${l.Id}" ${marcadoServ?'checked':''} onchange="servToggleItem(${l.Id}, this.checked)">`:''}</td>`:''}
+          ${isDirServ?`<td>${podeSelecionarServ?`<input type="checkbox" class="serv-chk-item" data-id="${l.Id}" ${marcadoServ?'checked':''} onchange="servToggleItem(${l.Id}, this.checked)">`:podeSelecionarPag?`<input type="checkbox" class="serv-chk-pag" data-id="${l.Id}" ${marcadoPag?'checked':''} onchange="servTogglePagItem(${l.Id}, this.checked)">`:''}</td>`:''}
           <td style="font-size:.72rem;color:var(--text-muted)">${tipoLabel(l.tipo)}</td>
           <td style="font-size:.78rem">${l.descServico||'—'}${l.veiculo?`<br><span style="font-size:.68rem;color:var(--text-muted)">🚗 ${l.veiculo}</span>`:''}${l.adicionalLabel?`<br><span style="font-size:.68rem;color:#b07700">⚡ ${l.adicionalLabel}</span>`:''}${l.obs?`<br><span style="font-size:.68rem;color:var(--text-muted)">📝 ${l.obs}</span>`:''}</td>
           <td style="font-size:.75rem">${l.data||'—'}</td>
@@ -35633,11 +35661,12 @@ async function carregarLancamentosServicos() {
           <td style="font-size:.75rem">${l.resp||'—'}</td>
           <td style="font-size:.75rem">${l.DivisaoBenef && l.DivisaoBenef.length ? '🧩 ' + l.DivisaoBenef.map(d=>d.benef+' ('+fmtBRL(d.valor)+')').join('<br>🧩 ') : (l.benef||'—')}</td>
           <td style="font-size:.72rem;color:var(--text-muted)">${l.cc||'—'}${l.medicao?`<br><span style="font-size:.66rem">📏 Med. ${l.medicao}</span>`:''}</td>
-          <td><span class="status-pill ${stCor}">* ${st}</span>${st==='Rejeitado'&&l.MotivoRejeicao?`<div style="font-size:.66rem;color:var(--text-muted);margin-top:2px">${l.MotivoRejeicao}</div>`:''}${st==='Aprovado'&&l.AprovadoPor?`<div style="font-size:.66rem;color:var(--text-muted);margin-top:2px">${l.AprovadoPor}</div>`:''}</td>
+          <td><span class="status-pill ${stCor}">* ${st}</span>${st==='Rejeitado'&&l.MotivoRejeicao?`<div style="font-size:.66rem;color:var(--text-muted);margin-top:2px">${l.MotivoRejeicao}</div>`:''}${st==='Aprovado'&&l.AprovadoPor?`<div style="font-size:.66rem;color:var(--text-muted);margin-top:2px">${l.AprovadoPor}</div>`:''}${st==='Pago'&&l.DataPagamentoServico?`<div style="font-size:.66rem;color:var(--text-muted);margin-top:2px">Pago em ${new Date(l.DataPagamentoServico+'T00:00:00').toLocaleDateString('pt-BR')}</div>`:''}</td>
           <td style="display:flex;gap:5px;padding:8px 10px;flex-wrap:wrap">
             ${st==='Aguardando Aprovação'&&isDirServ?`<button class="btn-primary" style="padding:4px 8px;font-size:.68rem" onclick="servAbrirAprovacao(${l.Id})">✅ Aprovar</button><button class="btn-secondary" style="padding:4px 8px;font-size:.68rem" onclick="servRejeitarLancamento(${l.Id})">↩️ Rejeitar</button>`:''}
-            ${st!=='Aprovado'?`<button class="btn-secondary" style="padding:4px 8px;font-size:.68rem" onclick="servEditarLancamento(${l.Id})">✏️ Editar</button>`:''}
-            ${st!=='Aprovado'?`<button onclick="removerLancamento(${l.Id})" style="font-size:.68rem;padding:4px 8px;border:1px solid var(--red);border-radius:6px;background:#fce8e8;cursor:pointer;color:var(--red)">🗑️</button>`:''}
+            ${st==='Pago'?`<button class="btn-secondary" style="padding:4px 8px;font-size:.68rem" onclick="navigate('despesas')">💳 Ver em Despesas</button>`:''}
+            ${st!=='Aprovado'&&st!=='Pago'?`<button class="btn-secondary" style="padding:4px 8px;font-size:.68rem" onclick="servEditarLancamento(${l.Id})">✏️ Editar</button>`:''}
+            ${st!=='Aprovado'&&st!=='Pago'?`<button onclick="removerLancamento(${l.Id})" style="font-size:.68rem;padding:4px 8px;border:1px solid var(--red);border-radius:6px;background:#fce8e8;cursor:pointer;color:var(--red)">🗑️</button>`:''}
           </td>
         </tr>`;
   };
@@ -35651,6 +35680,17 @@ async function carregarLancamentosServicos() {
     <button id="serv-bulk-btn" class="btn-primary" style="font-size:.76rem;padding:5px 10px" onclick="servAprovarSelecionados()">✅ Aprovar selecionados</button>
     <button class="btn-secondary" style="font-size:.76rem;padding:5px 10px" onclick="servLimparSelecaoLancamentos()">✕ Limpar seleção</button>
   </div>` : '';
+
+  // Barra de pagamento em lote dos Aprovados (pedido Tiago 10/12/2026): soma os
+  // selecionados num único pagamento, mantendo o rateio por CC/Medição, e envia
+  // pra Despesas como 1 lançamento só — mesma ideia de pcConfirmarPagamento/
+  // pcSincronizarDespesa (Prestação de Contas), mas aqui N lançamentos de
+  // serviço viram 1 Despesa (preservando histórico/rateio). Os originais em
+  // Lancamentos_Servicos NÃO são apagados — só mudam de Status pra "Pago" e
+  // ganham DespesaId, pra manter o Dashboard por Colaborador/Beneficiário
+  // íntegro. Conteúdo preenchido via servAtualizarBarraPagamento (mesmo padrão
+  // dinâmico de rd_bulk_toolbar/rc_bulk_toolbar em Despesas/Receitas).
+  const barraPagamentoServHtml = isDirServ ? '<div id="serv-pag-bulk-bar" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;background:#e8f4fd;border:1px solid #90caf9;border-radius:10px;padding:8px 12px;margin-bottom:10px"></div>' : '';
 
   el.innerHTML = kpisHtml + dashboardBenefHtml + filtrosHtml + `
   <div class="card">
@@ -35671,7 +35711,7 @@ async function carregarLancamentosServicos() {
     <div style="overflow-x:auto">
     <table class="data-table data-table-compact" style="min-width:1100px">
       ${theadServHtml}
-      <tbody>${pendentesServ.map(linhaServ).join('')}</tbody>
+      <tbody>${pendentesServ.map(l => linhaServ(l, false)).join('')}</tbody>
       <tfoot>
         <tr style="background:var(--green-pale)">
           <td colspan="${isDirServ?6:5}" style="font-weight:700;padding:10px 12px;font-size:.82rem">TOTAL (pendente)</td>
@@ -35685,9 +35725,20 @@ async function carregarLancamentosServicos() {
     <details style="margin-top:16px">
       <summary style="cursor:pointer;font-size:.82rem;font-weight:700;color:var(--green-main);padding:8px 4px;list-style:none;display:flex;align-items:center;gap:6px">▶ ✅ Aprovados <span class="badge">${aprovadosServ.length} · ${fmtBRL(totalAprovadoServ)}</span></summary>
       <div style="overflow-x:auto;margin-top:8px">
+      ${barraPagamentoServHtml}
       <table class="data-table data-table-compact" style="min-width:1100px">
-        ${theadServHtml}
-        <tbody>${aprovadosServ.map(linhaServ).join('')}</tbody>
+        ${theadServAprovadosHtml}
+        <tbody>${aprovadosServ.map(l => linhaServ(l, true)).join('')}</tbody>
+      </table>
+      </div>
+    </details>` : ''}
+    ${pagosServ.length ? `
+    <details style="margin-top:16px">
+      <summary style="cursor:pointer;font-size:.82rem;font-weight:700;color:var(--blue);padding:8px 4px;list-style:none;display:flex;align-items:center;gap:6px">▶ 💳 Pagos <span class="badge">${pagosServ.length} · ${fmtBRL(totalPagoServ)}</span></summary>
+      <div style="overflow-x:auto;margin-top:8px">
+      <table class="data-table data-table-compact" style="min-width:1100px">
+        ${theadServAprovadosHtml}
+        <tbody>${pagosServ.map(l => linhaServ(l, true)).join('')}</tbody>
       </table>
       </div>
     </details>` : ''}
@@ -35698,6 +35749,7 @@ async function carregarLancamentosServicos() {
     { diarias: qtdPorTipo('diarias'), veiculos: qtdPorTipo('veiculos'), projetos: qtdPorTipo('projetos') }
   ), 0);
   servAtualizarBarraSelecao();
+  servAtualizarBarraPagamento();
 }
 
 // Filtro de Responsável (múltipla seleção) — pedido 08/10/2026.
@@ -35780,6 +35832,237 @@ async function servAprovarSelecionados() {
   }
   window._servLancSelecionados = new Set();
   showToast(falhas ? `✅ ${ok} aprovado(s), ⚠️ ${falhas} falharam.` : `✅ ${ok} lançamento(s) aprovado(s)!`);
+  setTimeout(() => carregarLancamentosServicos(), 600);
+}
+
+/* -- Pagamento em lote dos Lançamentos de Serviço Aprovados, consolidando em
+   1 Despesa (pedido Tiago 10/12/2026, print do Dashboard por Colaborador/
+   Beneficiário em Catálogo de Serviços: "já fiz aprovação individual porém
+   não tem opção de consolidar e fazer pagamentos para enviar para
+   despesas"). Mesma ideia de pcConfirmarPagamento/pcSincronizarDespesa
+   (Prestação de Contas), mas aqui N lançamentos de serviço (mesmo
+   beneficiário, mesma empresa) viram 1 Despesa só, com o rateio por Centro de
+   Custo/Medição preservado em DivisaoCC — os lançamentos originais NÃO são
+   apagados (diferente de Prestação de Contas): só mudam de Status pra "Pago"
+   e ganham DespesaId, pra manter o Dashboard por Colaborador/Beneficiário e o
+   histórico de serviços prestados íntegros.
+   Suporta lançamento com `DivisaoBenef` (valor de 1 lançamento dividido entre
+   vários beneficiários — pedido Tiago 10/12/2026, logo depois da 1ª versão
+   desta feature: "ainda não implementei... preciso disso"): o pagamento em
+   lote é sempre PARA 1 beneficiário por vez; `_servValorParaBeneficiario`
+   extrai só a fatia que cabe a ele (valor cheio se não dividido, ou a parte
+   de DivisaoBenef que bate com o nome). A seleção de checkboxes pode misturar
+   lançamentos de várias pessoas — ao abrir o pagamento, se houver mais de 1
+   nome envolvido (incluindo nomes dentro de divisões), o modal pede pra
+   escolher qual; os itens que não envolvem a pessoa escolhida ficam de fora
+   DESSE pagamento mas continuam selecionados pros próximos (não precisa
+   reselecionar). -- */
+function servPodeConsolidarPagamento(l) { return servStatusDe(l) === 'Aprovado'; }
+// Quanto de 1 lançamento cabe a um beneficiário específico — valor cheio se
+// não dividido (e o nome bate), ou a fatia dele dentro de DivisaoBenef.
+function _servValorParaBeneficiario(l, beneficiario) {
+  if (l.DivisaoBenef && l.DivisaoBenef.length) {
+    const parte = l.DivisaoBenef.find(d => d.benef === beneficiario);
+    return parte ? (Number(parte.valor) || 0) : 0;
+  }
+  return (l.benef === beneficiario) ? (Number(l.total) || 0) : 0;
+}
+// Todos os nomes de beneficiário envolvidos numa seleção — direto (l.benef)
+// ou dentro de alguma divisão (DivisaoBenef).
+function _servBeneficiariosDaSelecao(itens) {
+  const nomes = new Set();
+  itens.forEach(l => {
+    if (l.DivisaoBenef && l.DivisaoBenef.length) l.DivisaoBenef.forEach(d => { if (d.benef) nomes.add(d.benef); });
+    else if (l.benef) nomes.add(l.benef);
+  });
+  return Array.from(nomes).sort();
+}
+function servTogglePagItem(id, checked) {
+  if (!(window._servPagSelecionados instanceof Set)) window._servPagSelecionados = new Set();
+  if (checked) window._servPagSelecionados.add(id); else window._servPagSelecionados.delete(id);
+  servAtualizarBarraPagamento();
+}
+function servTogglePagTodos(checked) {
+  if (!(window._servPagSelecionados instanceof Set)) window._servPagSelecionados = new Set();
+  const idsVisiveisPagServ = (window._servFiltrados||[]).filter(l => servStatusDe(l) === 'Aprovado').map(l => l.Id);
+  idsVisiveisPagServ.forEach(id => { if (checked) window._servPagSelecionados.add(id); else window._servPagSelecionados.delete(id); });
+  document.querySelectorAll('.serv-chk-pag').forEach(chk => { chk.checked = checked; });
+  servAtualizarBarraPagamento();
+}
+function servLimparSelecaoPagamento() {
+  window._servPagSelecionados = new Set();
+  document.querySelectorAll('.serv-chk-pag').forEach(c => { c.checked = false; });
+  servAtualizarBarraPagamento();
+}
+function servAtualizarBarraPagamento() {
+  const bar = document.getElementById('serv-pag-bulk-bar');
+  if (!bar) return;
+  const sel = window._servPagSelecionados || new Set();
+  const n = sel.size;
+  if (!n) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  const itens = (window._servFiltrados||[]).filter(l => sel.has(l.Id));
+  const soma = itens.reduce((s,l) => s + (Number(l.total)||0), 0);
+  bar.style.display = 'flex';
+  const nomes = _servBeneficiariosDaSelecao(itens);
+  const avisoMultiBenef = nomes.length > 1 ? `<span style="font-size:.7rem;color:var(--text-muted)">${nomes.length} beneficiários na seleção — escolha 1 por vez ao abrir o pagamento.</span>` : '';
+  bar.innerHTML = `<span style="font-size:.8rem;font-weight:700">☑️ ${n} selecionado${n!==1?'s':''} · ${fmtBRL(soma)}</span>
+    ${avisoMultiBenef}
+    <button class="btn-primary" style="padding:3px 10px;font-size:.72rem" onclick="servAbrirPagamento()">💳 Registrar pagamento → Despesas</button>
+    <button class="btn-secondary" style="padding:3px 10px;font-size:.72rem" onclick="servLimparSelecaoPagamento()">✕ Limpar seleção</button>`;
+}
+function servAbrirPagamento(beneficiarioForcado) {
+  const ids = Array.from(window._servPagSelecionados || []);
+  const todosItens = (window._servFiltrados||[]).filter(l => ids.includes(l.Id));
+  if (!todosItens.length) { showToast('⚠️ Selecione ao menos 1 lançamento aprovado.'); return; }
+  if (todosItens.some(l => !servPodeConsolidarPagamento(l))) { showToast('⚠️ Só lançamentos Aprovados podem virar pagamento.'); return; }
+
+  const nomes = _servBeneficiariosDaSelecao(todosItens);
+  if (!nomes.length) { showToast('⚠️ Nenhum beneficiário identificado nos lançamentos selecionados.'); return; }
+  const beneficiario = (beneficiarioForcado && nomes.includes(beneficiarioForcado)) ? beneficiarioForcado : nomes[0];
+  window._servPagBeneficiarioAtual = beneficiario;
+
+  const itensAplicaveis = todosItens.filter(l => _servValorParaBeneficiario(l, beneficiario) > 0);
+  const itensExcluidos = todosItens.filter(l => _servValorParaBeneficiario(l, beneficiario) <= 0);
+  if (!itensAplicaveis.length) { showToast('⚠️ Nenhum dos selecionados envolve esse beneficiário.'); return; }
+
+  const empresasSel = new Set(itensAplicaveis.map(l => normalizarEmpresa(servEmpresaDoCC(l.cc)) || ''));
+  if (empresasSel.size > 1) { showToast('⚠️ Os lançamentos desse beneficiário estão em empresas diferentes — selecione de uma única empresa por vez.'); return; }
+  const empresa = normalizarEmpresa(servEmpresaDoCC(itensAplicaveis[0].cc)) || 'Expedian';
+
+  const soma = itensAplicaveis.reduce((s,l) => s + _servValorParaBeneficiario(l, beneficiario), 0);
+  const bancos = pagBancosDaEmpresa(empresa);
+
+  // Preserva banco/data já preenchidos se o modal já estava aberto (troca de
+  // beneficiário via dropdown não deve limpar o que já foi digitado).
+  const existente = document.getElementById('serv-pag-modal');
+  const bancoAtual = existente ? (document.getElementById('serv_pag_banco')||{}).value : '';
+  const dataAtual = existente ? (document.getElementById('serv_pag_data')||{}).value : new Date().toISOString().slice(0,10);
+  if (existente) existente.remove();
+
+  const seletorBenefHtml = nomes.length > 1
+    ? `<div class="form-group" style="margin-bottom:12px">
+        <label style="font-size:.78rem;font-weight:600">Beneficiário deste pagamento</label>
+        <select id="serv_pag_beneficiario" onchange="servAbrirPagamento(this.value)" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
+          ${nomes.map(n => `<option value="${n.replace(/"/g,'&quot;')}" ${n===beneficiario?'selected':''}>${n}</option>`).join('')}
+        </select>
+        <div style="font-size:.68rem;color:var(--text-muted);margin-top:4px">A seleção envolve mais de um beneficiário (alguns lançamentos divididos) — escolha pra quem é este pagamento. Os demais continuam selecionados pros próximos pagamentos.</div>
+      </div>`
+    : '';
+
+  const modal = document.createElement('div');
+  modal.id = 'serv-pag-modal';
+  modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  modal.innerHTML = `
+    <div style="background:var(--surface);border-radius:14px;padding:20px;max-width:560px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 24px 60px rgba(0,0,0,.4)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+        <div style="font-weight:800;font-size:1rem">💳 Pagamento de ${beneficiario} (${itensAplicaveis.length} lançamento${itensAplicaveis.length!==1?'s':''})</div>
+        <div style="cursor:pointer;font-size:1.1rem;color:var(--text-muted)" onclick="document.getElementById('serv-pag-modal').remove()">✕</div>
+      </div>
+      ${seletorBenefHtml}
+      <div style="font-size:.78rem;color:var(--text-muted);margin-bottom:12px">Os ${itensAplicaveis.length} lançamento(s) abaixo viram <strong>1 lançamento em Despesas</strong>, com o valor rateado por Centro de Custo/Medição. Cada um continua existindo aqui em Catálogo de Serviços, só muda pra Status "Pago" (nada é apagado — o histórico fica preservado no Dashboard por Colaborador/Beneficiário).</div>
+      <div style="margin-bottom:14px">
+        ${itensAplicaveis.map(l => {
+          const dividido = l.DivisaoBenef && l.DivisaoBenef.length;
+          const valorBenef = _servValorParaBeneficiario(l, beneficiario);
+          return `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:.8rem">
+          <span>${l.descServico||'—'}${dividido?` <span style="color:var(--blue)" title="Valor dividido entre ${l.DivisaoBenef.length} beneficiários — mostrando só a parte de ${beneficiario}">🧩</span>`:''} <span style="color:var(--text-muted)">· ${l.data||''}${l.cc?(' · '+l.cc):''}${l.medicao?(' · Med. '+l.medicao):''}</span></span>
+          <span style="font-weight:700;white-space:nowrap">${fmtBRL(valorBenef)}</span>
+        </div>`;
+        }).join('')}
+      </div>
+      ${itensExcluidos.length ? `<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:14px">ℹ️ ${itensExcluidos.length} lançamento(s) selecionado(s) não envolvem ${beneficiario} e não entram neste pagamento — continuam selecionados pros próximos.</div>` : ''}
+      <div style="font-size:.76rem;font-weight:700;margin-bottom:10px">Total do pagamento: ${fmtBRL(soma)}</div>
+      <div class="form-group" style="margin-bottom:12px">
+        <label style="font-size:.78rem;font-weight:600">Banco</label>
+        <select id="serv_pag_banco" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
+          <option value="">Selecione...</option>
+          ${bancos.map(b => `<option value="${b.replace(/"/g,'&quot;')}" ${b===bancoAtual?'selected':''}>${b}</option>`).join('')}
+        </select>
+      </div>
+      <div class="form-group" style="margin-bottom:14px">
+        <label style="font-size:.78rem;font-weight:600">Data do pagamento</label>
+        <input id="serv_pag_data" type="date" value="${dataAtual}" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
+      </div>
+      <div style="display:flex;gap:10px">
+        <button class="btn-secondary" style="flex:1" onclick="document.getElementById('serv-pag-modal').remove()">Cancelar</button>
+        <button class="btn-primary" style="flex:1" onclick="servConfirmarPagamentoServicos()">💳 Confirmar Pagamento</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+}
+async function servConfirmarPagamentoServicos() {
+  const ids = Array.from(window._servPagSelecionados || []);
+  const todosItens = (window._servFiltrados||[]).filter(l => ids.includes(l.Id));
+  if (!todosItens.length) { showToast('⚠️ Selecione ao menos 1 lançamento aprovado.'); return; }
+  if (todosItens.some(l => !servPodeConsolidarPagamento(l))) { showToast('⚠️ Só lançamentos Aprovados podem virar pagamento.'); return; }
+
+  const beneficiario = window._servPagBeneficiarioAtual || '';
+  if (!beneficiario) { showToast('⚠️ Beneficiário não identificado — reabra o pagamento.'); return; }
+  const itens = todosItens.filter(l => _servValorParaBeneficiario(l, beneficiario) > 0);
+  if (!itens.length) { showToast('⚠️ Nenhum lançamento selecionado envolve esse beneficiário.'); return; }
+
+  const empresas = new Set(itens.map(l => normalizarEmpresa(servEmpresaDoCC(l.cc)) || ''));
+  if (empresas.size > 1) { showToast('⚠️ Os lançamentos desse beneficiário estão em empresas diferentes.'); return; }
+
+  const banco = (document.getElementById('serv_pag_banco')||{}).value;
+  const data = (document.getElementById('serv_pag_data')||{}).value;
+  if (!banco) { showToast('⚠️ Selecione o banco.'); return; }
+  if (!data) { showToast('⚠️ Informe a data do pagamento.'); return; }
+
+  const btn = document.querySelector('#serv-pag-modal .btn-primary');
+  if (btn) { btn.disabled = true; btn.textContent = ' Enviando...'; }
+
+  const empresa = normalizarEmpresa(servEmpresaDoCC(itens[0].cc)) || 'Expedian';
+  const rateio = itens.map(l => ({ cc: l.cc||'', medicao: l.medicao||'', valor: Math.round(_servValorParaBeneficiario(l, beneficiario)*100)/100 }));
+  const ccsUnicos = Array.from(new Set(rateio.map(d => d.cc))).filter(Boolean);
+  const soma = rateio.reduce((s,d) => s + d.valor, 0);
+  const tiposUnicos = new Set(itens.map(l => l.tipo));
+  let categoria = '', subcategoria = '';
+  if (tiposUnicos.size === 1) {
+    const t = itens[0].tipo;
+    if (t === 'diarias') { categoria = 'Pessoal'; subcategoria = 'Prestadores Pessoa Física'; }
+    else if (t === 'veiculos') { categoria = 'Veículos e Frota'; subcategoria = 'Locação de Veículos'; }
+    else if (t === 'projetos') { categoria = 'Terceiros'; subcategoria = 'Serviços Técnicos Especializados'; }
+  }
+  const servicosUnicos = Array.from(new Set(itens.map(l => l.descServico).filter(Boolean)));
+  const historico = itens.map(l => ({
+    Id: l.Id, Servico: l.descServico || '', Tipo: l.tipo || '', CentroCusto: l.cc || '', NumMedicao: l.medicao || '',
+    Valor: _servValorParaBeneficiario(l, beneficiario), ValorTotalLancamento: l.total || 0,
+    Dividido: !!(l.DivisaoBenef && l.DivisaoBenef.length), Data: l.data || '',
+  }));
+  const dados = {
+    Title: (beneficiario||'Serviços') + ' · ' + itens.length + ' lançamento(s) · ' + (data ? new Date(data+'T00:00:00').toLocaleDateString('pt-BR') : ''),
+    DataLancamento: data, Vencimento: data, Valor: Math.round(soma*100)/100, ValorTotal: Math.round(soma*100)/100,
+    Empresa: empresa, CentroCusto: ccsUnicos.join(' + '), NumMedicao: '',
+    Modalidade: 'colaborador', Colaborador: beneficiario,
+    Categoria: categoria, Subcategoria: subcategoria,
+    NaturezaEconomica: subcategoria ? rdNaturezaDeSubcategoriaDespesas(subcategoria) : '',
+    Descricao: 'Pagamento de ' + itens.length + ' lançamento(s) de serviço (Catálogo de Serviços): ' + servicosUnicos.join(', '),
+    TipoPagamento: 'avista', NumParcela: 1, TotalParcelas: 1, FormaPagamento: '',
+    ResponsavelLancamento: window._currentUser ? window._currentUser.name : '',
+    LancadoPor: window._currentUser ? window._currentUser.name : 'Desconhecido',
+    DataPagamento: data, Banco: banco, Status: 'Pago', Conferido: false,
+    DivisaoCC: rateio, HistoricoPagamentoServicos: historico, ServicosLancamentoIds: itens.map(l => l.Id),
+  };
+  const despesa = await dbInserir('Despesas', dados);
+  if (!despesa || !despesa.Id) {
+    showToast('❌ Erro ao gerar o pagamento em Despesas.');
+    if (btn) { btn.disabled = false; btn.textContent = '💳 Confirmar Pagamento'; }
+    return;
+  }
+
+  let okCount = 0, falhas = 0;
+  for (const l of itens) {
+    const ok = await dbAtualizar('Lancamentos_Servicos', l.Id, { Status: 'Pago', DespesaId: despesa.Id, DataPagamentoServico: data }).catch(() => false);
+    if (ok) okCount++; else falhas++;
+  }
+  // Remove da seleção só quem entrou NESTE pagamento — os demais (de outros
+  // beneficiários dentro da mesma seleção original) continuam marcados,
+  // prontos pro próximo pagamento sem precisar reselecionar.
+  itens.forEach(l => { if (window._servPagSelecionados) window._servPagSelecionados.delete(l.Id); });
+  window._servPagBeneficiarioAtual = '';
+  const m = document.getElementById('serv-pag-modal'); if (m) m.remove();
+  showToast(falhas ? `💳 Pagamento enviado a Despesas, mas ${falhas} lançamento(s) não puderam ser marcados como Pago (recarregue e confira).` : `✅ Pagamento de ${fmtBRL(soma)} enviado a Despesas!`);
   setTimeout(() => carregarLancamentosServicos(), 600);
 }
 
