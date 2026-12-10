@@ -17100,17 +17100,19 @@ async function carregarReceitas() {
 
     const statusColor = (s) => s==='Recebido'?'green':(s==='Em atraso'||s==='Cancelado')?'red':(s==='Vence hoje'||s==='Vence em breve')?'amber':'amber';
     const avisoCorte = totalFiltradoQtd > 300 ? ` (exibindo os 300 mais recentes — a soma abaixo considera os ${totalFiltradoQtd} lançamentos do filtro)` : '';
-    el.innerHTML = '<div style="overflow-x:auto"><table class="data-table data-table-compact"><thead><tr><th>Emissão</th><th>Categoria</th><th>Cliente</th><th>CC</th><th>Previsão</th><th>Recebimento</th><th>Valor Total</th><th>Valor Líquido</th><th>Status</th><th>Comprovante</th><th></th></tr></thead><tbody>' +
+    const htmlToolbarSelecaoRc = '<div id="rc_bulk_toolbar" style="display:none;align-items:center;gap:10px;background:#fff3e0;border:1px solid #ffb74d;border-radius:8px;padding:6px 12px;margin-bottom:8px"></div>';
+    el.innerHTML = htmlToolbarSelecaoRc + '<div style="overflow-x:auto"><table class="data-table data-table-compact"><thead><tr><th style="width:26px"><input type="checkbox" id="rc_sel_all" onchange="rcToggleSelecionarTodos(this.checked)" title="Selecionar todos"></th><th>Emissão</th><th>Categoria</th><th>Cliente</th><th>CC</th><th>Previsão</th><th>Recebimento</th><th>Valor Total</th><th>Valor Líquido</th><th>Status</th><th>Comprovante</th><th></th></tr></thead><tbody>' +
       items.map(i => {
         const valorLiquido = (i.ValorLiquido != null && i.ValorLiquido !== '') ? i.ValorLiquido : Math.max((i.Valor||0) - (i.ISSValorRetido||0) - (i.OutrasRetencoesValor||0), 0);
         const temRetencao = (i.ISSValorRetido||0) > 0 || (i.OutrasRetencoesValor||0) > 0;
         return `<tr>
+          <td><input type="checkbox" class="rc-sel-check" data-id="${i.Id}" onchange="rcToggleSelecao(${i.Id}, this.checked)"></td>
           <td>${i.DataEmissao ? new Date(i.DataEmissao+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
           <td>${i.Categoria||'—'}${i.Subcategoria?`<div style="font-size:.62rem;color:var(--text-muted)">${i.Subcategoria}</div>`:''}${tipoMovimentacaoBadge(i.TipoMovimentacao || rcTipoMovimentacao(i.Categoria, i.Subcategoria))}</td>
           <td><strong>${i.Cliente||'—'}</strong>${i.Descricao?`<div style="font-size:.62rem;color:var(--text-muted)">${i.Descricao}</div>`:''}${i.NumeroNF?`<div style="font-size:.62rem;color:var(--blue)">🧾 NF ${i.NumeroNF}</div>`:''}</td>
           <td style="color:var(--text-muted)">${i.CentroCusto||'—'}${i.NumMedicao?`<div style="font-size:.6rem;color:var(--blue)">📋 BM ${i.NumMedicao}${finBmHint(_bmMapaRc, i.CentroCusto, i.NumMedicao)}</div>`:''}</td>
           <td>${i.DataPrevista ? new Date(i.DataPrevista+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
-          <td>${i.DataRecebimento ? new Date(i.DataRecebimento+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
+          <td>${i.DataRecebimento ? new Date(i.DataRecebimento+'T00:00:00').toLocaleDateString('pt-BR') : '—'}${i.LoteRecebimentoId?' <span title="Recebido em lote de recebimento" style="font-size:.65rem">📦</span>':''}</td>
           <td style="white-space:nowrap"><strong>R$ ${(i.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></td>
           <td style="white-space:nowrap">R$ ${valorLiquido.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}${temRetencao?'<div style="font-size:.6rem;color:var(--text-muted)">c/ retenção</div>':''}</td>
           <td><span class="status-pill ${statusColor(i.Status)}">${rcStatusLabel(i.Status)||'—'}</span>${i.Conciliado==='Sim'?' <span title="Conciliado com o extrato bancário">🏦</span>':''}</td>
@@ -17122,7 +17124,7 @@ async function carregarReceitas() {
       // padrão de Despesas 03/10/2026) — soma TODOS os lançamentos que batem
       // com os filtros atuais, não só os até 300 exibidos.
       + `</tbody><tfoot><tr style="border-top:2px solid var(--border);font-weight:700">`
-      + `<td colspan="6" style="font-size:.78rem;text-align:right;padding:8px 10px">Total filtrado (${totalFiltradoQtd} lançamento${totalFiltradoQtd!==1?'s':''})${avisoCorte}:</td>`
+      + `<td colspan="7" style="font-size:.78rem;text-align:right;padding:8px 10px">Total filtrado (${totalFiltradoQtd} lançamento${totalFiltradoQtd!==1?'s':''})${avisoCorte}:</td>`
       + `<td style="font-size:.85rem;white-space:nowrap">R$ ${totalFiltradoValor.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</td>`
       + `<td style="font-size:.85rem;white-space:nowrap">R$ ${totalFiltradoValorLiquido.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</td>`
       + `<td colspan="3"></td>`
@@ -17141,6 +17143,141 @@ async function rcExcluirReceita(id) {
   const { ok } = await dbRemover('Receitas', id);
   showToast(ok ? '🗑️ Receita excluída.' : '❌ Erro ao excluir.');
   if (ok) carregarReceitas();
+}
+
+function rcToggleSelecao(id, checked) {
+  if (!window._rcSelecionados) window._rcSelecionados = new Set();
+  if (checked) window._rcSelecionados.add(id); else window._rcSelecionados.delete(id);
+  rcAtualizarToolbarSelecao();
+}
+function rcToggleSelecionarTodos(checked) {
+  if (!window._rcSelecionados) window._rcSelecionados = new Set();
+  document.querySelectorAll('.rc-sel-check').forEach(cb => {
+    cb.checked = checked;
+    const id = Number(cb.dataset.id);
+    if (checked) window._rcSelecionados.add(id); else window._rcSelecionados.delete(id);
+  });
+  rcAtualizarToolbarSelecao();
+}
+function rcPodeReceberEmLote(i) {
+  return i.Status !== 'Recebido' && i.Status !== 'Cancelado';
+}
+function rcAtualizarToolbarSelecao() {
+  const bar = document.getElementById('rc_bulk_toolbar');
+  if (!bar) return;
+  const sel = window._rcSelecionados || new Set();
+  const n = sel.size;
+  if (!n) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  const itens = (window._rcFiltradas || []).filter(i => sel.has(i.Id));
+  const total = itens.reduce((s,i) => s + (i.Valor||0), 0);
+  bar.style.display = 'flex';
+  let btnLoteRc = '';
+  const naoElegiveis = itens.filter(i => !rcPodeReceberEmLote(i));
+  const empresasSel = new Set(itens.map(i => normalizarEmpresa(i.Empresa) || i.Empresa || ''));
+  if (naoElegiveis.length) {
+    btnLoteRc = `<span style="font-size:.72rem;color:var(--text-muted)">Receitas já recebidas ou canceladas não entram no lote.</span>`;
+  } else if (empresasSel.size > 1) {
+    btnLoteRc = `<span style="font-size:.72rem;color:var(--red)">⚠️ Selecione receitas de uma única empresa pro lote.</span>`;
+  } else {
+    btnLoteRc = `<button class="btn-secondary" style="padding:3px 10px;font-size:.72rem;color:var(--blue)" onclick="rcAbrirLoteRecebimento()">📦 Registrar recebimento em lote</button>`;
+  }
+  bar.innerHTML = `<span style="font-size:.78rem;font-weight:700">☑️ ${n} selecionada${n!==1?'s':''} · R$ ${total.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
+    ${btnLoteRc}
+    <button class="btn-secondary" style="padding:3px 10px;font-size:.72rem" onclick="rcToggleSelecionarTodos(false)">Limpar seleção</button>`;
+}
+
+/* -- "Lote de recebimento" (pedido Tiago 10/12/2026): agrupar várias Receitas
+   já aprovadas sob UM MESMO recebimento bancário (banco+data informados uma
+   vez só), SEM fundir os lançamentos — cada Receita continua um registro
+   separado, com seu próprio Centro de Custo/Medição/valor intactos
+   (Receitas não suporta DivisaoCC — ver nota em despesaPorCC/_ccIdPuro — e
+   fundir vários registros num só, como Prestação de Contas/Despesas fazem,
+   quebraria o rateio por BM e a checagem de "já faturado" em pelo menos 11
+   pontos do código que leem CentroCusto direto de uma Receita). Alternativa
+   não-destrutiva escolhida explicitamente por Tiago em vez da fusão em 1
+   registro. Marca Status='Recebido', DataRecebimento e Banco em CADA Receita
+   selecionada, com um LoteRecebimentoId compartilhado só pra rastreio/
+   auditoria (não entra em nenhum cálculo/relatório), e replica o mesmo
+   efeito colateral do salvamento individual (rcSalvarEdicaoReceita): gera
+   provisão de imposto por item que tiver Número de NF e ainda não estava
+   Recebido. -- */
+function rcAbrirLoteRecebimento() {
+  const existente = document.getElementById('rc-lote-modal'); if (existente) existente.remove();
+  const ids = Array.from(window._rcSelecionados || []);
+  const itens = (window._rcFiltradas || []).filter(i => ids.includes(i.Id));
+  if (!itens.length) { showToast('⚠️ Selecione ao menos 1 receita.'); return; }
+  if (itens.some(i => !rcPodeReceberEmLote(i))) { showToast('⚠️ Receitas já recebidas ou canceladas não entram no lote.'); return; }
+  const empresas = new Set(itens.map(i => normalizarEmpresa(i.Empresa) || i.Empresa || ''));
+  if (empresas.size > 1) { showToast('⚠️ Selecione receitas de uma única empresa.'); return; }
+
+  const soma = itens.reduce((s,i)=>s+(i.Valor||0),0);
+  const comNF = itens.filter(i => i.NumeroNF);
+  const fmtMoeda = v => 'R$ ' + (v||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const hoje = new Date().toISOString().slice(0,10);
+
+  const modal = document.createElement('div');
+  modal.id = 'rc-lote-modal';
+  modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  modal.innerHTML = `
+    <div style="background:var(--surface);border-radius:14px;padding:20px;max-width:560px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 24px 60px rgba(0,0,0,.4)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+        <div style="font-weight:800;font-size:1rem">📦 Registrar recebimento em lote (${itens.length} receita${itens.length!==1?'s':''})</div>
+        <div style="cursor:pointer;font-size:1.1rem;color:var(--text-muted)" onclick="document.getElementById('rc-lote-modal').remove()">✕</div>
+      </div>
+      <div style="font-size:.78rem;color:var(--text-muted);margin-bottom:12px">As ${itens.length} receitas abaixo são marcadas como <strong>Recebidas</strong> com o MESMO banco e data informados aqui — cada uma continua um lançamento separado, com seu próprio Centro de Custo, Medição e valor (nada é fundido).</div>
+      <div style="margin-bottom:14px">
+        ${itens.map(i => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:.8rem">
+          <span>${i.Cliente||'—'} <span style="color:var(--text-muted)">· ${i.CentroCusto||'—'}${i.NumMedicao?(' · BM '+i.NumMedicao):''}</span></span>
+          <span style="font-weight:700;white-space:nowrap">${fmtMoeda(i.Valor)}</span>
+        </div>`).join('')}
+      </div>
+      <div style="font-size:.76rem;font-weight:700;margin-bottom:10px">Total do lote: ${fmtMoeda(soma)}</div>
+      <div class="form-group" style="margin-bottom:12px">
+        <label style="font-size:.78rem;font-weight:600">Banco / Conta de recebimento</label>
+        <input id="rc_lote_banco" type="text" placeholder="Ex: Itaú" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
+      </div>
+      <div class="form-group" style="margin-bottom:14px">
+        <label style="font-size:.78rem;font-weight:600">Data do recebimento</label>
+        <input id="rc_lote_data" type="date" value="${hoje}" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
+      </div>
+      ${comNF.length ? `<div style="font-size:.76rem;color:#0c5460;background:#d1ecf1;border-radius:8px;padding:8px 10px;margin-bottom:14px">ℹ️ ${comNF.length} receita${comNF.length!==1?'s têm':' tem'} Número de NF — a provisão de imposto é gerada normalmente pra cada uma.</div>` : ''}
+      <div style="display:flex;gap:10px">
+        <button class="btn-secondary" style="flex:1" onclick="document.getElementById('rc-lote-modal').remove()">Cancelar</button>
+        <button class="btn-primary" style="flex:1;background:var(--blue)" onclick="rcConfirmarLoteRecebimento()">📦 Confirmar Recebimento</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+}
+async function rcConfirmarLoteRecebimento() {
+  const ids = Array.from(window._rcSelecionados || []);
+  const itens = (window._rcFiltradas || []).filter(i => ids.includes(i.Id));
+  if (!itens.length) { showToast('⚠️ Selecione ao menos 1 receita.'); return; }
+  const banco = (document.getElementById('rc_lote_banco')||{}).value.trim();
+  const data = (document.getElementById('rc_lote_data')||{}).value;
+  if (!banco) { showToast('⚠️ Informe o banco/conta de recebimento.'); return; }
+  if (!data) { showToast('⚠️ Informe a data do recebimento.'); return; }
+
+  const btn = document.querySelector('#rc-lote-modal .btn-primary');
+  if (btn) { btn.disabled = true; btn.textContent = ' Salvando...'; }
+  const loteId = 'lote_' + Date.now();
+  let okCount = 0, falhas = 0;
+  for (const i of itens) {
+    const campos = { Status: 'Recebido', DataRecebimento: data, Banco: banco, LoteRecebimentoId: loteId };
+    const ok = await dbAtualizar('Receitas', i.Id, campos);
+    if (ok) {
+      okCount++;
+      if (i.Status !== 'Recebido' && i.NumeroNF) {
+        await financeiroGerarProvisaoImposto({
+          receitaId: i.Id, numeroNF: i.NumeroNF, cliente: i.Cliente, empresa: i.Empresa,
+          centroCusto: i.CentroCusto, numMedicao: i.NumMedicao, valor: i.Valor, dataRecebimento: data,
+        }).catch(() => {});
+      }
+    } else falhas++;
+  }
+  window._rcSelecionados = new Set();
+  const m = document.getElementById('rc-lote-modal'); if (m) m.remove();
+  showToast(falhas ? `📦 ${okCount} recebida(s), ${falhas} falharam.` : `✅ ${okCount} receita(s) marcada(s) como recebida(s) em lote!`);
+  carregarReceitas();
 }
 
 /* -- Modal de visualização (somente leitura) de uma Receita — mesmo padrão de
@@ -21725,8 +21862,21 @@ function rdAtualizarToolbarSelecao() {
   const itens = (window._rdFiltradas || []).filter(i => sel.has(i.Id));
   const total = itens.reduce((s,i) => s + (i.Valor||0), 0);
   bar.style.display = 'flex';
+  let btnConsolidarRd = '';
+  if (n >= 2) {
+    const naoConsolidaveis = itens.filter(i => !rdPodeConsolidar(i));
+    const empresasSel = new Set(itens.map(i => normalizarEmpresa(i.Empresa) || i.Empresa || ''));
+    if (naoConsolidaveis.length) {
+      btnConsolidarRd = `<span style="font-size:.72rem;color:var(--text-muted)">Despesas parceladas ou vindas de Contas a Pagar/Prestação de Contas não podem ser consolidadas aqui.</span>`;
+    } else if (empresasSel.size > 1) {
+      btnConsolidarRd = `<span style="font-size:.72rem;color:var(--red)">⚠️ Selecione despesas de uma única empresa pra consolidar.</span>`;
+    } else {
+      btnConsolidarRd = `<button class="btn-secondary" style="padding:3px 10px;font-size:.72rem;color:var(--blue)" onclick="rdAbrirConsolidar()">🧩 Consolidar em 1 lançamento</button>`;
+    }
+  }
   bar.innerHTML = `<span style="font-size:.78rem;font-weight:700">☑️ ${n} selecionado${n!==1?'s':''} · R$ ${total.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
     <button class="btn-secondary" style="padding:3px 10px;font-size:.72rem;color:var(--green-main)" onclick="rdMarcarConferidosSelecionados()">✅ Marcar conferidos</button>
+    ${btnConsolidarRd}
     <button class="btn-secondary" style="padding:3px 10px;font-size:.72rem;color:var(--red)" onclick="rdExcluirSelecionados()">🗑️ Excluir selecionados</button>
     <button class="btn-secondary" style="padding:3px 10px;font-size:.72rem" onclick="rdToggleSelecionarTodos(false)">Limpar seleção</button>`;
 }
@@ -21750,6 +21900,121 @@ async function rdExcluirSelecionados() {
   window._rdSelecionados = new Set();
   showToast(falhas ? `🗑️ ${okCount} excluída(s), ${falhas} falharam.` : `🗑️ ${okCount} despesa(s) excluída(s).`);
   showSyncStatus(falhas ? 'Concluído com falhas' : 'Excluído!', falhas ? 'err' : 'ok', falhas ? 5000 : 2500);
+  carregarDespesas();
+}
+
+/* -- Consolidar várias Despesas aprovadas num único lançamento, mantendo o
+   rateio por Centro de Custo/Medição (DivisaoCC) e o histórico de cada
+   original (pra auditoria) — mesmo padrão de pcPodeConsolidar/
+   pcAbrirConsolidar/pcConfirmarConsolidar em Prestação de Contas. Despesa
+   parcelada (cada parcela é controlada em Contas a Pagar) ou sincronizada de
+   Prestação de Contas/Contas a Pagar (tem registro de origem lá) ficam de
+   fora, pra não desalinhar esse vínculo. -- */
+function rdPodeConsolidar(i) {
+  return i.TipoPagamento !== 'parcelado' && !i.OrigemPrestacaoContas && !i.OrigemContaPagar;
+}
+function _rdMontarRateioConsolidado(itens) {
+  const linhas = [];
+  itens.forEach(i => {
+    const partes = (i.DivisaoCC && i.DivisaoCC.length) ? i.DivisaoCC : [{ cc: i.CentroCusto || '', medicao: i.NumMedicao || '', valor: i.Valor || 0 }];
+    partes.forEach(p => { linhas.push({ cc: p.cc || '', medicao: p.medicao || '', valor: Math.round((p.valor || 0) * 100) / 100 }); });
+  });
+  return linhas;
+}
+function rdAbrirConsolidar() {
+  const existente = document.getElementById('rd-consolidar-modal'); if (existente) existente.remove();
+  const ids = Array.from(window._rdSelecionados || []);
+  const itens = (window._rdFiltradas || []).filter(i => ids.includes(i.Id));
+  if (itens.length < 2) { showToast('⚠️ Selecione pelo menos 2 despesas.'); return; }
+  if (itens.some(i => !rdPodeConsolidar(i))) { showToast('⚠️ Despesas parceladas ou vindas de Contas a Pagar/Prestação de Contas não podem ser consolidadas.'); return; }
+  const empresas = new Set(itens.map(i => normalizarEmpresa(i.Empresa) || i.Empresa || ''));
+  if (empresas.size > 1) { showToast('⚠️ Selecione despesas de uma única empresa.'); return; }
+
+  const soma = itens.reduce((s, i) => s + (i.Valor || 0), 0);
+  const rateio = _rdMontarRateioConsolidado(itens);
+  const statusesUnicos = new Set(itens.map(i => i.Status));
+  const fmtMoeda = v => 'R$ ' + (v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtData = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('pt-BR') : '—';
+
+  const modal = document.createElement('div');
+  modal.id = 'rd-consolidar-modal';
+  modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  modal.innerHTML = `
+    <div style="background:var(--surface);border-radius:14px;padding:20px;max-width:560px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 24px 60px rgba(0,0,0,.4)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+        <div style="font-weight:800;font-size:1rem">🧩 Consolidar ${itens.length} despesas</div>
+        <div style="cursor:pointer;font-size:1.1rem;color:var(--text-muted)" onclick="document.getElementById('rd-consolidar-modal').remove()">✕</div>
+      </div>
+      <div style="font-size:.78rem;color:var(--text-muted);margin-bottom:12px">As ${itens.length} despesas abaixo viram <strong>1 único lançamento</strong> de ${fmtMoeda(soma)}, com o valor rateado por Centro de Custo/Medição. Os comprovantes de todas ficam listados no consolidado. As despesas originais são <strong>excluídas</strong> (fica um histórico salvo no novo lançamento, pra auditoria).</div>
+      <div style="font-size:.76rem;font-weight:700;margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted)">Despesas selecionadas</div>
+      <div style="margin-bottom:14px">
+        ${itens.map(i => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:.8rem">
+          <span>${i.Fornecedor || i.Colaborador || i.Descricao || '—'} <span style="color:var(--text-muted)">· ${fmtData(i.DataLancamento)}${i.CentroCusto ? (' · ' + i.CentroCusto) : ''}${i.NumMedicao ? (' · Medição ' + i.NumMedicao) : ''}</span></span>
+          <span style="font-weight:700;white-space:nowrap">${fmtMoeda(i.Valor)}</span>
+        </div>`).join('')}
+      </div>
+      <div style="font-size:.76rem;font-weight:700;margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted)">Rateio resultante</div>
+      <div style="margin-bottom:14px">
+        ${rateio.map(d => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:.8rem">
+          <span>${d.cc || '—'}${d.medicao ? (' · Medição ' + d.medicao) : ''}</span>
+          <span style="font-weight:700;white-space:nowrap">${fmtMoeda(d.valor)}</span>
+        </div>`).join('')}
+      </div>
+      ${statusesUnicos.size > 1 ? `<div style="font-size:.76rem;color:#b45309;background:#fffbeb;border-radius:8px;padding:8px 10px;margin-bottom:14px">⚠️ As despesas selecionadas têm status diferentes — o consolidado nasce como "Pendente", pra nova conferência.</div>` : ''}
+      <div style="display:flex;gap:10px">
+        <button class="btn-secondary" style="flex:1" onclick="document.getElementById('rd-consolidar-modal').remove()">Cancelar</button>
+        <button class="btn-primary" style="flex:1;background:var(--blue)" onclick="rdConfirmarConsolidar()">🧩 Confirmar Consolidação</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+}
+async function rdConfirmarConsolidar() {
+  const ids = Array.from(window._rdSelecionados || []);
+  const itens = (window._rdFiltradas || []).filter(i => ids.includes(i.Id));
+  if (itens.length < 2) { showToast('⚠️ Selecione pelo menos 2 despesas.'); return; }
+  if (itens.some(i => !rdPodeConsolidar(i))) { showToast('⚠️ Despesas parceladas ou vindas de Contas a Pagar/Prestação de Contas não podem ser consolidadas.'); return; }
+  const empresas = new Set(itens.map(i => normalizarEmpresa(i.Empresa) || i.Empresa || ''));
+  if (empresas.size > 1) { showToast('⚠️ Selecione despesas de uma única empresa.'); return; }
+
+  showToast('💾 Consolidando...');
+  const rateio = _rdMontarRateioConsolidado(itens);
+  const ccsUnicos = Array.from(new Set(rateio.map(d => d.cc))).filter(Boolean);
+  const soma = itens.reduce((s, i) => s + (i.Valor || 0), 0);
+  const fornecedoresUnicos = Array.from(new Set(itens.map(i => i.Fornecedor || i.Colaborador || i.Descricao).filter(Boolean)));
+  const fornecedorTxt = fornecedoresUnicos.length === 1 ? fornecedoresUnicos[0] : (fornecedoresUnicos.length + ' fornecedores');
+  const categoriasUnicas = new Set(itens.map(i => i.Categoria || ''));
+  const subcategoriasUnicas = new Set(itens.map(i => i.Subcategoria || ''));
+  const formasPgtoUnicas = new Set(itens.map(i => i.FormaPagamento || ''));
+  const statusesUnicos = new Set(itens.map(i => i.Status));
+  const statusFinal = statusesUnicos.size === 1 ? itens[0].Status : 'Pendente';
+  const dataMaisRecente = itens.reduce((max, i) => (!max || (i.DataLancamento || '') > max) ? (i.DataLancamento || max) : max, '');
+
+  const comprovantesOrigem = itens.filter(i => i.ComprovanteUrl).map(i => ({
+    url: i.ComprovanteUrl, nome: i.ComprovanteNome || '', fornecedor: i.Fornecedor || i.Colaborador || '', valor: i.Valor || 0, data: i.DataLancamento || '',
+  }));
+  const historico = itens.map(i => ({
+    Id: i.Id, Fornecedor: i.Fornecedor || i.Colaborador || i.Descricao || '', CentroCusto: i.CentroCusto || '', NumMedicao: i.NumMedicao || '',
+    Valor: i.Valor || 0, Status: i.Status || '', Data: i.DataLancamento || '', ComprovanteUrl: i.ComprovanteUrl || '', ComprovanteNome: i.ComprovanteNome || '',
+  }));
+
+  const dados = {
+    Title: itens.length + ' lançamentos consolidados · ' + fornecedorTxt + ' · ' + (dataMaisRecente ? new Date(dataMaisRecente + 'T00:00:00').toLocaleDateString('pt-BR') : ''),
+    DataLancamento: dataMaisRecente, Vencimento: dataMaisRecente, Valor: Math.round(soma * 100) / 100, ValorTotal: Math.round(soma * 100) / 100,
+    Empresa: itens[0].Empresa, CentroCusto: ccsUnicos.join(' + '), NumMedicao: '',
+    Fornecedor: fornecedorTxt, Descricao: 'Consolidação de ' + itens.length + ' lançamentos: ' + fornecedoresUnicos.join(', '),
+    Categoria: categoriasUnicas.size === 1 ? itens[0].Categoria : '', Subcategoria: subcategoriasUnicas.size === 1 ? itens[0].Subcategoria : '',
+    NaturezaEconomica: subcategoriasUnicas.size === 1 ? rdNaturezaDeSubcategoriaDespesas(itens[0].Subcategoria) : '',
+    FormaPagamento: formasPgtoUnicas.size === 1 ? itens[0].FormaPagamento : '',
+    TipoPagamento: 'avista', NumParcela: 1, TotalParcelas: 1,
+    ResponsavelLancamento: window._currentUser ? window._currentUser.name : '', LancadoPor: window._currentUser ? window._currentUser.name : 'Desconhecido',
+    Status: statusFinal, Conferido: false, DivisaoCC: rateio, ComprovantesOrigem: comprovantesOrigem, HistoricoConsolidacaoDespesa: historico,
+  };
+  const novo = await dbInserir('Despesas', dados);
+  if (!novo || !novo.Id) { showToast('❌ Erro ao consolidar.'); return; }
+  for (const i of itens) await dbRemover('Despesas', i.Id).catch(() => {});
+  window._rdSelecionados = new Set();
+  showToast('✅ ' + itens.length + ' despesas consolidadas numa única, rateada entre ' + rateio.length + ' Centro(s) de Custo/Medição!');
+  const m = document.getElementById('rd-consolidar-modal'); if (m) m.remove();
   carregarDespesas();
 }
 
