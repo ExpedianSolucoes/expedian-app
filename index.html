@@ -35840,23 +35840,26 @@ async function servAprovarSelecionados() {
    Beneficiário em Catálogo de Serviços: "já fiz aprovação individual porém
    não tem opção de consolidar e fazer pagamentos para enviar para
    despesas"). Mesma ideia de pcConfirmarPagamento/pcSincronizarDespesa
-   (Prestação de Contas), mas aqui N lançamentos de serviço (mesmo
-   beneficiário, mesma empresa) viram 1 Despesa só, com o rateio por Centro de
-   Custo/Medição preservado em DivisaoCC — os lançamentos originais NÃO são
-   apagados (diferente de Prestação de Contas): só mudam de Status pra "Pago"
-   e ganham DespesaId, pra manter o Dashboard por Colaborador/Beneficiário e o
-   histórico de serviços prestados íntegros.
-   Suporta lançamento com `DivisaoBenef` (valor de 1 lançamento dividido entre
-   vários beneficiários — pedido Tiago 10/12/2026, logo depois da 1ª versão
-   desta feature: "ainda não implementei... preciso disso"): o pagamento em
-   lote é sempre PARA 1 beneficiário por vez; `_servValorParaBeneficiario`
-   extrai só a fatia que cabe a ele (valor cheio se não dividido, ou a parte
-   de DivisaoBenef que bate com o nome). A seleção de checkboxes pode misturar
-   lançamentos de várias pessoas — ao abrir o pagamento, se houver mais de 1
-   nome envolvido (incluindo nomes dentro de divisões), o modal pede pra
-   escolher qual; os itens que não envolvem a pessoa escolhida ficam de fora
-   DESSE pagamento mas continuam selecionados pros próximos (não precisa
-   reselecionar). -- */
+   (Prestação de Contas), mas aqui N lançamentos de serviço (mesma empresa)
+   viram 1 Despesa só, com o rateio por Centro de Custo/Medição preservado em
+   DivisaoCC — os lançamentos originais NÃO são apagados (diferente de
+   Prestação de Contas): só mudam de Status pra "Pago" e ganham DespesaId,
+   pra manter o Dashboard por Colaborador/Beneficiário e o histórico de
+   serviços prestados íntegros.
+   `DivisaoBenef` (valor de 1 lançamento dividido entre vários beneficiários)
+   ainda alimenta `_servBeneficiariosDaSelecao` (lê `l.benef`/`DivisaoBenef`
+   direto) só pra identificar QUAIS nomes aparecem na seleção e oferecer o
+   dropdown "Beneficiário deste pagamento" quando há mais de 1.
+   `_servValorParaBeneficiario` (função abaixo) NÃO é mais usada no fluxo de
+   pagamento desde 11/12/2026 — mantida só de referência/histórico. A partir
+   de 11/12/2026 (pedido Tiago, ajuste sobre a 1ª versão desta feature:
+   "preciso que fique no nome somente de um beneficiário o valor total"),
+   escolher um nome no dropdown NÃO filtra mais os lançamentos — o pagamento
+   sempre cobre TODOS os itens selecionados, pelo valor CHEIO de cada um
+   (`l.total`, não a fatia individual de DivisaoBenef), registrado como 1
+   Despesa só em nome do beneficiário escolhido. Ou seja: a seleção pode ter
+   lançamentos de várias pessoas, mas o pagamento gerado é sempre único, pelo
+   total inteiro, atribuído a quem for escolhido no dropdown. -- */
 function servPodeConsolidarPagamento(l) { return servStatusDe(l) === 'Aprovado'; }
 // Quanto de 1 lançamento cabe a um beneficiário específico — valor cheio se
 // não dividido (e o nome bate), ou a fatia dele dentro de DivisaoBenef.
@@ -35921,15 +35924,16 @@ function servAbrirPagamento(beneficiarioForcado) {
   const beneficiario = (beneficiarioForcado && nomes.includes(beneficiarioForcado)) ? beneficiarioForcado : nomes[0];
   window._servPagBeneficiarioAtual = beneficiario;
 
-  const itensAplicaveis = todosItens.filter(l => _servValorParaBeneficiario(l, beneficiario) > 0);
-  const itensExcluidos = todosItens.filter(l => _servValorParaBeneficiario(l, beneficiario) <= 0);
-  if (!itensAplicaveis.length) { showToast('⚠️ Nenhum dos selecionados envolve esse beneficiário.'); return; }
+  // A partir de 11/12/2026: o pagamento sempre cobre TODOS os itens
+  // selecionados (valor cheio), em nome de quem for escolhido no dropdown —
+  // não filtra mais só a fatia da pessoa escolhida (ver comentário acima).
+  const itensAplicaveis = todosItens;
 
   const empresasSel = new Set(itensAplicaveis.map(l => normalizarEmpresa(servEmpresaDoCC(l.cc)) || ''));
-  if (empresasSel.size > 1) { showToast('⚠️ Os lançamentos desse beneficiário estão em empresas diferentes — selecione de uma única empresa por vez.'); return; }
+  if (empresasSel.size > 1) { showToast('⚠️ Os lançamentos selecionados estão em empresas diferentes — selecione de uma única empresa por vez.'); return; }
   const empresa = normalizarEmpresa(servEmpresaDoCC(itensAplicaveis[0].cc)) || 'Expedian';
 
-  const soma = itensAplicaveis.reduce((s,l) => s + _servValorParaBeneficiario(l, beneficiario), 0);
+  const soma = itensAplicaveis.reduce((s,l) => s + (Number(l.total) || 0), 0);
   const bancos = pagBancosDaEmpresa(empresa);
 
   // Preserva banco/data já preenchidos se o modal já estava aberto (troca de
@@ -35945,7 +35949,7 @@ function servAbrirPagamento(beneficiarioForcado) {
         <select id="serv_pag_beneficiario" onchange="servAbrirPagamento(this.value)" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
           ${nomes.map(n => `<option value="${n.replace(/"/g,'&quot;')}" ${n===beneficiario?'selected':''}>${n}</option>`).join('')}
         </select>
-        <div style="font-size:.68rem;color:var(--text-muted);margin-top:4px">A seleção envolve mais de um beneficiário (alguns lançamentos divididos) — escolha pra quem é este pagamento. Os demais continuam selecionados pros próximos pagamentos.</div>
+        <div style="font-size:.68rem;color:var(--text-muted);margin-top:4px">A seleção envolve mais de um beneficiário (alguns lançamentos divididos). O pagamento abaixo cobre o valor total da seleção inteira, registrado em nome de quem você escolher aqui.</div>
       </div>`
     : '';
 
@@ -35963,14 +35967,12 @@ function servAbrirPagamento(beneficiarioForcado) {
       <div style="margin-bottom:14px">
         ${itensAplicaveis.map(l => {
           const dividido = l.DivisaoBenef && l.DivisaoBenef.length;
-          const valorBenef = _servValorParaBeneficiario(l, beneficiario);
           return `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:.8rem">
-          <span>${l.descServico||'—'}${dividido?` <span style="color:var(--blue)" title="Valor dividido entre ${l.DivisaoBenef.length} beneficiários — mostrando só a parte de ${beneficiario}">🧩</span>`:''} <span style="color:var(--text-muted)">· ${l.data||''}${l.cc?(' · '+l.cc):''}${l.medicao?(' · Med. '+l.medicao):''}</span></span>
-          <span style="font-weight:700;white-space:nowrap">${fmtBRL(valorBenef)}</span>
+          <span>${l.descServico||'—'}${dividido?` <span style="color:var(--blue)" title="Lançamento dividido entre ${l.DivisaoBenef.length} beneficiários — aqui entra pelo valor cheio, em nome de ${beneficiario}">🧩</span>`:''} <span style="color:var(--text-muted)">· ${l.data||''}${l.cc?(' · '+l.cc):''}${l.medicao?(' · Med. '+l.medicao):''}</span></span>
+          <span style="font-weight:700;white-space:nowrap">${fmtBRL(Number(l.total) || 0)}</span>
         </div>`;
         }).join('')}
       </div>
-      ${itensExcluidos.length ? `<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:14px">ℹ️ ${itensExcluidos.length} lançamento(s) selecionado(s) não envolvem ${beneficiario} e não entram neste pagamento — continuam selecionados pros próximos.</div>` : ''}
       <div style="font-size:.76rem;font-weight:700;margin-bottom:10px">Total do pagamento: ${fmtBRL(soma)}</div>
       <div class="form-group" style="margin-bottom:12px">
         <label style="font-size:.78rem;font-weight:600">Banco</label>
@@ -35998,11 +36000,12 @@ async function servConfirmarPagamentoServicos() {
 
   const beneficiario = window._servPagBeneficiarioAtual || '';
   if (!beneficiario) { showToast('⚠️ Beneficiário não identificado — reabra o pagamento.'); return; }
-  const itens = todosItens.filter(l => _servValorParaBeneficiario(l, beneficiario) > 0);
-  if (!itens.length) { showToast('⚠️ Nenhum lançamento selecionado envolve esse beneficiário.'); return; }
+  // A partir de 11/12/2026: o pagamento sempre cobre TODOS os itens
+  // selecionados, pelo valor cheio, em nome do beneficiário escolhido.
+  const itens = todosItens;
 
   const empresas = new Set(itens.map(l => normalizarEmpresa(servEmpresaDoCC(l.cc)) || ''));
-  if (empresas.size > 1) { showToast('⚠️ Os lançamentos desse beneficiário estão em empresas diferentes.'); return; }
+  if (empresas.size > 1) { showToast('⚠️ Os lançamentos selecionados estão em empresas diferentes.'); return; }
 
   const banco = (document.getElementById('serv_pag_banco')||{}).value;
   const data = (document.getElementById('serv_pag_data')||{}).value;
@@ -36013,7 +36016,7 @@ async function servConfirmarPagamentoServicos() {
   if (btn) { btn.disabled = true; btn.textContent = ' Enviando...'; }
 
   const empresa = normalizarEmpresa(servEmpresaDoCC(itens[0].cc)) || 'Expedian';
-  const rateio = itens.map(l => ({ cc: l.cc||'', medicao: l.medicao||'', valor: Math.round(_servValorParaBeneficiario(l, beneficiario)*100)/100 }));
+  const rateio = itens.map(l => ({ cc: l.cc||'', medicao: l.medicao||'', valor: Math.round((Number(l.total)||0)*100)/100 }));
   const ccsUnicos = Array.from(new Set(rateio.map(d => d.cc))).filter(Boolean);
   const soma = rateio.reduce((s,d) => s + d.valor, 0);
   const tiposUnicos = new Set(itens.map(l => l.tipo));
@@ -36027,7 +36030,7 @@ async function servConfirmarPagamentoServicos() {
   const servicosUnicos = Array.from(new Set(itens.map(l => l.descServico).filter(Boolean)));
   const historico = itens.map(l => ({
     Id: l.Id, Servico: l.descServico || '', Tipo: l.tipo || '', CentroCusto: l.cc || '', NumMedicao: l.medicao || '',
-    Valor: _servValorParaBeneficiario(l, beneficiario), ValorTotalLancamento: l.total || 0,
+    Valor: Number(l.total) || 0, ValorTotalLancamento: l.total || 0,
     Dividido: !!(l.DivisaoBenef && l.DivisaoBenef.length), Data: l.data || '',
   }));
   const dados = {
@@ -59085,14 +59088,32 @@ const FLASH_ATIVIDADES = [
   { id: 'ctrlerosao', label: 'Controle de erosão', criticidade: 'Alta' }, { id: 'sinalizacao', label: 'Sinalização ambiental', criticidade: 'Média' },
   { id: 'dds', label: 'DDS Ambiental', criticidade: 'Média' }, { id: 'contrapeso', label: 'Instalação de contrapeso', criticidade: 'Baixa' },
 ];
+// Redesenhado 11/12/2026 (pedido Tiago: "EPI não é questão ambiental... itens
+// mais reais... agir como especialista ambiental, refazer o checklist").
+// Conteúdo = o checklist diário REAL que a equipe já usa em campo (planilha
+// "Check Fiscalização - NOVO.xlsx", aba "DIA XX", idêntica em todas as
+// obras) — 15 itens em 9 seções de risco ambiental, sem nenhum item de
+// EPI/SST (confirma a observação do Tiago: a planilha real nunca teve
+// isso). `secao` agrupa visualmente (form e PDF). `bloqueante: true` marca
+// item cuja Não Conformidade pode justificar paralisação da atividade —
+// conceito que já existia em FLASH_OCORRENCIAS mas nunca tinha chegado
+// aqui, na planilha real ele é central (coluna "⛔").
 const FLASH_VERIFICACOES = [
-  { id: 'epis', label: 'Uso correto de EPIs', criticidade: 'Alta' }, { id: 'residuos', label: 'Coletores de resíduos instalados', criticidade: 'Média' },
-  { id: 'vazamentos', label: 'Ausência de vazamentos', criticidade: 'Alta' }, { id: 'organizada', label: 'Área organizada', criticidade: 'Baixa' },
-  { id: 'condicionantes', label: 'Atendimento às condicionantes', criticidade: 'Alta' },
-  { id: 'kitmitigacao', label: 'Kit de mitigação ambiental completo', criticidade: 'Alta' }, { id: 'baciacontencao', label: 'Bacia de contenção em abastecimento', criticidade: 'Alta' },
-  { id: 'segregacaoresid', label: 'Segregação correta de resíduos', criticidade: 'Alta' }, { id: 'ctrlpoeira', label: 'Controle de poeira / aspersão', criticidade: 'Média' },
-  { id: 'cxdecantacao', label: 'Caixa de decantação operacional', criticidade: 'Média' }, { id: 'fossaoperac', label: 'Sanitários / fossa operacionais', criticidade: 'Média' },
-  { id: 'sinalizamb', label: 'Sinalização ambiental adequada', criticidade: 'Baixa' }, { id: 'ddsregistrado', label: 'DDS Ambiental registrado', criticidade: 'Baixa' },
+  { id: 'vazamentoativo', label: 'Vazamento ativo de combustível, óleo ou produto químico?', criticidade: 'Alta', secao: 'Risco Imediato', bloqueante: true },
+  { id: 'focoincendio', label: 'Foco de incêndio ou fumaça na área da obra/entorno?', criticidade: 'Alta', secao: 'Risco Imediato', bloqueante: true },
+  { id: 'supressaoforafaixa', label: 'Supressão vegetal fora da faixa licenciada (ASV)?', criticidade: 'Alta', secao: 'Risco Imediato', bloqueante: true },
+  { id: 'kitemergcompleto', label: 'Kit de emergência ambiental completo e acessível na frente?', criticidade: 'Alta', secao: 'Kit e Emergência', bloqueante: true },
+  { id: 'kitcontencaoveic', label: 'Veículos/equipamentos com kit de contenção individual?', criticidade: 'Alta', secao: 'Kit e Emergência', bloqueante: false },
+  { id: 'residuossegregados', label: 'Resíduos sendo segregados e acondicionados corretamente?', criticidade: 'Alta', secao: 'Resíduos', bloqueante: false },
+  { id: 'residuoperigosoexposto', label: 'Resíduos perigosos sem acondicionamento ou dispostos no solo?', criticidade: 'Alta', secao: 'Resíduos', bloqueante: true },
+  { id: 'faunaavistada', label: 'Avistamento ou resgate de fauna? (registrar local/espécie na observação)', criticidade: 'Alta', secao: 'Fauna', bloqueante: false },
+  { id: 'appsrespeitadas', label: 'APPs, nascentes e áreas de preservação respeitadas?', criticidade: 'Alta', secao: 'Fauna', bloqueante: true },
+  { id: 'equipsemvazamento', label: 'Equipamentos sem vazamentos visíveis (óleo/combustível/hidráulico)?', criticidade: 'Alta', secao: 'Equipamentos', bloqueante: false },
+  { id: 'ddsrealizado', label: 'DDS ambiental realizado antes do início das atividades?', criticidade: 'Média', secao: 'Equipe', bloqueante: false },
+  { id: 'equipesabepae', label: 'Equipe sabe acionar o PAE em emergência ambiental?', criticidade: 'Alta', secao: 'Equipe', bloqueante: false },
+  { id: 'semefluentesirreg', label: "Sem lançamento de efluentes em corpos d'água ou solo?", criticidade: 'Alta', secao: 'Efluentes', bloqueante: true },
+  { id: 'semerosaonova', label: 'Sem processo erosivo ativo novo nas frentes de serviço?', criticidade: 'Alta', secao: 'Erosão', bloqueante: false },
+  { id: 'ncsanterioresok', label: 'NCs do dia anterior corrigidas ou dentro do prazo acordado?', criticidade: 'Média', secao: 'NCs Abertas', bloqueante: false },
 ];
 const FLASH_OCORRENCIAS = [
   { id: 'semocorr', label: 'Sem ocorrência' },
@@ -59207,10 +59228,11 @@ function flashHtmlSeveridadeItem(id, severidadeAtual) {
 
 // Melhoria 5 — Classe de resíduo (NBR 10.004 / CONAMA 307), restrita aos
 // itens do checklist fixo que tratam diretamente de resíduo sólido
-// ('residuos' = coletores instalados, 'segregacaoresid' = segregação
-// correta) — os demais itens (vazamento, EPI etc.) não se aplicam.
+// ('residuossegregados' e 'residuoperigosoexposto', ids atualizados em
+// 11/12/2026 junto do redesenho especialista de FLASH_VERIFICACOES) — os
+// demais itens (vazamento, fauna etc.) não se aplicam.
 const FLASH_CLASSES_RESIDUO = ['Classe I – Perigoso', 'Classe II A – Não Inerte', 'Classe II B – Inerte'];
-const FLASH_ITENS_RESIDUO_IDS = ['residuos', 'segregacaoresid'];
+const FLASH_ITENS_RESIDUO_IDS = ['residuossegregados', 'residuoperigosoexposto'];
 function flashClasseResiduoItem(id, valor) {
   if (!window._flashData.classeResiduoItens) window._flashData.classeResiduoItens = {};
   window._flashData.classeResiduoItens[id] = valor;
@@ -59423,7 +59445,7 @@ function flashItensNaoConformesDetalhe(f) {
 // lógica de merge em cada lugar que precisa exibir a lista completa.
 function flashLinhasVerificacoesNormalizadas(itens, respostas, obsItens, outras, prazoItens, dataCumprimentoItens, statusCumprimentoItens, severidadeItens, classeResiduoItens) {
   const fixas = (itens || []).map(it => ({
-    id: it.id, label: it.label, criticidade: it.criticidade,
+    id: it.id, label: it.label, criticidade: it.criticidade, secao: it.secao || '', bloqueante: !!it.bloqueante,
     resposta: respostas ? respostas[it.id] : null,
     obs: obsItens ? obsItens[it.id] : '',
     prazo: prazoItens ? prazoItens[it.id] : '',
@@ -59433,7 +59455,7 @@ function flashLinhasVerificacoesNormalizadas(itens, respostas, obsItens, outras,
     classeResiduo: classeResiduoItens ? classeResiduoItens[it.id] : '',
   }));
   const dinamicas = (outras || []).map(o => ({
-    id: o.id, label: o.descricao || '(sem descrição)', criticidade: o.criticidade,
+    id: o.id, label: o.descricao || '(sem descrição)', criticidade: o.criticidade, secao: '', bloqueante: false,
     resposta: o.resposta, obs: o.obs || '',
     prazo: o.prazo || '', dataCumprimento: o.dataCumprimento || '', statusCumprimento: o.statusCumprimento || '',
     severidade: o.severidade || '', classeResiduo: o.classeResiduo || '',
@@ -60231,13 +60253,20 @@ function flashHtmlVerificacoesTabela(d) {
   // checklist detalhado dela abre aqui — em Verificações Ambientais no Dia
   // — porque é aqui que os itens pesam de fato no cálculo do IDA%.
   const mostrarSupressao = flashAtividadeFoiAcompanhada((d.respostasAtividades || {})['supressao']);
+  let _flashVerifSecaoAnt = null;
   const linhas = FLASH_VERIFICACOES.map(it => {
     const r = resp[it.id] || '';
     const peso = flashPesoItem(it.criticidade);
-    return `
+    let headerSecao = '';
+    if (it.secao && it.secao !== _flashVerifSecaoAnt) {
+      _flashVerifSecaoAnt = it.secao;
+      headerSecao = `<tr><td colspan="4" style="padding:10px 6px 3px;font-size:.68rem;font-weight:800;color:var(--brand-brown,#3F261F);text-transform:uppercase;letter-spacing:.04em">${it.secao}</td></tr>`;
+    }
+    const avisoBloqueante = (it.bloqueante && r === 'NC') ? `<div style="margin-top:4px;font-size:.68rem;font-weight:700;color:var(--red)">⛔ Item bloqueante — Não Conforme aqui pode justificar paralisação da atividade.</div>` : '';
+    return headerSecao + `
     <tr>
       <td style="padding:5px 6px;border-bottom:1px solid var(--border);vertical-align:top">${_flashBotoesConformidade('flashResponderVerificacao', it.id, r)}</td>
-      <td style="padding:5px 6px;border-bottom:1px solid var(--border);font-size:.76rem;vertical-align:top">${it.label}${r==='NC' ? `<textarea placeholder="Descreva a não conformidade..." oninput="flashObsItem('${it.id}', this.value)" style="width:100%;margin-top:5px;font-size:.72rem;padding:4px 7px;border:1px solid var(--border);border-radius:5px;font-family:inherit" rows="2">${((obsItens[it.id]) || '').replace(/</g,'&lt;')}</textarea>${flashHtmlSeveridadeItem(it.id, (d.severidadeItens||{})[it.id])}${FLASH_ITENS_RESIDUO_IDS.includes(it.id) ? flashHtmlClasseResiduoItem(it.id, (d.classeResiduoItens||{})[it.id]) : ''}${flashHtmlReincidenciaBadge(d.frenteId, d.frenteServico, it.id)}${flashHtmlPrazoCumprimentoItem(it.id, (d.prazoItens||{})[it.id], (d.dataCumprimentoItens||{})[it.id], (d.statusCumprimentoItens||{})[it.id], (d.fotosCumprimentoItens||{})[it.id])}` : ''}</td>
+      <td style="padding:5px 6px;border-bottom:1px solid var(--border);font-size:.76rem;vertical-align:top">${it.bloqueante ? '<span style="color:var(--red)" title="Item bloqueante">⛔ </span>' : ''}${it.label}${r==='NC' ? `<textarea placeholder="Descreva a não conformidade..." oninput="flashObsItem('${it.id}', this.value)" style="width:100%;margin-top:5px;font-size:.72rem;padding:4px 7px;border:1px solid var(--border);border-radius:5px;font-family:inherit" rows="2">${((obsItens[it.id]) || '').replace(/</g,'&lt;')}</textarea>${avisoBloqueante}${flashHtmlSeveridadeItem(it.id, (d.severidadeItens||{})[it.id])}${FLASH_ITENS_RESIDUO_IDS.includes(it.id) ? flashHtmlClasseResiduoItem(it.id, (d.classeResiduoItens||{})[it.id]) : ''}${flashHtmlReincidenciaBadge(d.frenteId, d.frenteServico, it.id)}${flashHtmlPrazoCumprimentoItem(it.id, (d.prazoItens||{})[it.id], (d.dataCumprimentoItens||{})[it.id], (d.statusCumprimentoItens||{})[it.id], (d.fotosCumprimentoItens||{})[it.id])}` : ''}</td>
       <td style="padding:5px 6px;border-bottom:1px solid var(--border);font-size:.76rem;text-align:center;vertical-align:top">${FLASH_CRIT_ABREV[it.criticidade] || '—'}</td>
       <td style="padding:5px 6px;border-bottom:1px solid var(--border);font-size:.76rem;text-align:center;vertical-align:top">${peso}</td>
     </tr>`;
@@ -61326,11 +61355,20 @@ async function _flashGerarDoc(d, numOverride) {
     if (y > pageH - 3) y = _pdfNovaPagina(doc, pageW, pageH, titulo, subtitulo);
     sectionTitle(titulo2);
     desenhaCabecalho();
+    let _secaoAntPdf = null;
     linhas.forEach(l => {
+      if (l.secao && l.secao !== _secaoAntPdf) {
+        _secaoAntPdf = l.secao;
+        if (y > pageH - 2) { y = _pdfNovaPagina(doc, pageW, pageH, titulo, subtitulo); desenhaCabecalho(); }
+        doc.setFont('helvetica','bold'); doc.setFontSize(7.5); doc.setTextColor(63,38,31);
+        doc.text(l.secao.toUpperCase(), xConf+0.02, y+0.18);
+        y += 0.26;
+      }
       const sitTxt = l.resposta === 'C' ? '[C]' : l.resposta === 'NC' ? '[NC]' : l.resposta === 'NA' ? '[NA]' : '[ ]';
       const cor = l.resposta === 'C' ? [20,110,45] : l.resposta === 'NC' ? [180,40,40] : [150,150,150];
       doc.setFontSize(8);
-      const descLines = doc.splitTextToSize(l.label || '', colDesc - 0.15);
+      const labelComBloqueante = (l.bloqueante ? '⛔ ' : '') + (l.label || '');
+      const descLines = doc.splitTextToSize(labelComBloqueante, colDesc - 0.15);
       const critAbrev = FLASH_CRIT_ABREV[l.criticidade] || '-';
       const peso = flashPesoItem(l.criticidade);
       const obsLines = (l.resposta === 'NC' && l.obs) ? doc.splitTextToSize('Obs: ' + l.obs, colDesc - 0.35) : [];
@@ -61339,9 +61377,11 @@ async function _flashGerarDoc(d, numOverride) {
       const nReinc = l.resposta === 'NC' ? flashContarReincidencia(frenteId, frenteServico, l.id, window._flashRegistroAtualId) : 0;
       const reincTxt = nReinc ? ('Reincidente — Não Conforme em ' + nReinc + ' vistoria' + (nReinc === 1 ? '' : 's') + ' anterior' + (nReinc === 1 ? '' : 'es') + (frenteServico ? ' nesta frente de serviço' : ' nesta frente') + '.') : '';
       const reincLines = reincTxt ? doc.splitTextToSize(reincTxt, colDesc - 0.35) : [];
+      const bloqTxt = (l.resposta === 'NC' && l.bloqueante) ? 'Item bloqueante — Não Conforme aqui pode justificar paralisação da atividade.' : '';
+      const bloqLines = bloqTxt ? doc.splitTextToSize(bloqTxt, colDesc - 0.35) : [];
       const prazoTxt = (l.resposta === 'NC' && l.prazo) ? flashTextoPrazoCumprimento(l.prazo, l.dataCumprimento, l.statusCumprimento) : '';
       const prazoLines = prazoTxt ? doc.splitTextToSize(prazoTxt, colDesc - 0.35) : [];
-      const rowH = Math.max(descLines.length, 1) * 0.3 + obsLines.length * 0.27 + severidadeLines.length * 0.27 + classeLines.length * 0.27 + reincLines.length * 0.27 + prazoLines.length * 0.27 + 0.14;
+      const rowH = Math.max(descLines.length, 1) * 0.3 + obsLines.length * 0.27 + severidadeLines.length * 0.27 + classeLines.length * 0.27 + reincLines.length * 0.27 + bloqLines.length * 0.27 + prazoLines.length * 0.27 + 0.14;
       if (y + rowH > pageH - 1.6) { y = _pdfNovaPagina(doc, pageW, pageH, titulo, subtitulo); desenhaCabecalho(); }
       doc.setFont('helvetica','bold'); doc.setFontSize(8); doc.setTextColor(cor[0],cor[1],cor[2]);
       doc.text(sitTxt, xConf+0.05, y+0.26);
@@ -61365,6 +61405,10 @@ async function _flashGerarDoc(d, numOverride) {
       if (reincLines.length) {
         doc.setFont('helvetica','bolditalic'); doc.setFontSize(7.2); doc.setTextColor(190,60,20);
         reincLines.forEach(ln => { localY += 0.27; doc.text(ln, xDesc+0.2, localY); });
+      }
+      if (bloqLines.length) {
+        doc.setFont('helvetica','bolditalic'); doc.setFontSize(7.2); doc.setTextColor(180,20,20);
+        bloqLines.forEach(ln => { localY += 0.27; doc.text(ln, xDesc+0.2, localY); });
       }
       if (prazoLines.length) {
         doc.setFont('helvetica','italic'); doc.setFontSize(7.2); doc.setTextColor(180,115,10);
