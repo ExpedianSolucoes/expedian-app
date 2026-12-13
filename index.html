@@ -10444,12 +10444,36 @@ async function carregarFornecedoresPagina() {
   itens = itens.slice().sort((a,b) => (a.Title||'').localeCompare(b.Title||''));
   if (!itens.length) { el.innerHTML = '<div style="color:var(--text-muted);font-size:.85rem;padding:12px">Nenhum fornecedor encontrado.</div>'; return; }
   const isDir = currentProfile === 'diretoria';
-  el.innerHTML = '<div style="overflow-x:auto"><table class="data-table"><thead><tr><th>Nome</th><th>CNPJ</th><th>Categoria</th><th>Município</th><th>Ações</th></tr></thead><tbody>' +
+  // Total já pago por fornecedor (pedido Tiago 13/12/2026): soma as Despesas
+  // com Status "Pago" (todas as empresas, sem Cancelado nem transferências),
+  // casando pelo nome do fornecedor (sem acento/maiúsculas/espaços extras).
+  // Só leitura — não altera dados nem a planilha financeira.
+  const _fornNorm = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const _fornTot = {};
+  try {
+    const desp = await dbLerSeguro('Despesas');
+    (desp || []).forEach(d => {
+      if (d.Status !== 'Pago' || d.Categoria === 'Transferencias entre contas') return;
+      const k = _fornNorm(d.Fornecedor); if (!k) return;
+      const t = _fornTot[k] || (_fornTot[k] = { total: 0, qtd: 0, emp: {} });
+      const v = Number(d.Valor) || 0; t.total += v; t.qtd += 1;
+      const e = d.Empresa || '—'; t.emp[e] = (t.emp[e] || 0) + v;
+    });
+  } catch (e) { console.warn('[Fornecedores] total gasto:', e); }
+  const _fmtR = v => 'R$ ' + (v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const _celTotal = f => {
+    const t = _fornTot[_fornNorm(f.Title)];
+    if (!t) return '<td style="font-size:.8rem;color:var(--text-muted);white-space:nowrap">—</td>';
+    const tip = Object.entries(t.emp).map(([e, v]) => e + ': ' + _fmtR(v)).join(' | ');
+    return `<td style="font-size:.8rem;white-space:nowrap" title="${tip.replace(/"/g, '&quot;')}"><strong>${_fmtR(t.total)}</strong><div style="font-size:.66rem;color:var(--text-muted)">${t.qtd} lançamento${t.qtd !== 1 ? 's' : ''}</div></td>`;
+  };
+  el.innerHTML = '<div style="overflow-x:auto"><table class="data-table"><thead><tr><th>Nome</th><th>CNPJ</th><th>Categoria</th><th>Município</th><th title="Soma das despesas pagas a este fornecedor (todas as empresas)">Total gasto</th><th>Ações</th></tr></thead><tbody>' +
     itens.map(f => `<tr>
       <td><strong>${f.Title||'—'}</strong></td>
       <td style="font-size:.8rem">${f.CNPJ||'—'}</td>
       <td style="font-size:.8rem">${f.Categoria||'—'}</td>
       <td style="font-size:.8rem">${f.Municipio||'—'}</td>
+      ${_celTotal(f)}
       <td style="display:flex;gap:6px;flex-wrap:wrap;padding:8px 10px">
         <button class="btn-secondary" style="padding:4px 8px;font-size:.7rem" onclick="fornAbrirForm(${f.Id})">✏️ Editar</button>
         ${isDir ? `<button class="btn-secondary" style="padding:4px 8px;font-size:.7rem;color:var(--red)" onclick="fornExcluir(${f.Id})">🗑️ Excluir</button>` : ''}
@@ -19262,6 +19286,16 @@ function renderDespesasTab() {
         <input type="text" id="rd_desc" placeholder="Ex: NF 4821 – Transporte de resíduos">
       </div>
     </div>
+    <!-- Observação (pedido Tiago 13/12/2026): antes não aparecia na edição e
+         parecia que sumia. Agora é carregada ao editar; se for alterada, o
+         texto anterior é guardado junto, para não perder o histórico. -->
+    <div class="form-row">
+      <div class="form-group" style="grid-column:span 2">
+        <label>Observação</label>
+        <textarea id="rd_obs" rows="2" placeholder="Observações sobre o lançamento (opcional)" style="width:100%;resize:vertical"></textarea>
+        <div id="rd_obs_anterior" style="display:none;font-size:.7rem;color:var(--text-muted);margin-top:4px;white-space:pre-wrap"></div>
+      </div>
+    </div>
 
     <!-- Linha 4b: Config de parcelas (só aparece se "Parcelado") -->
     <div class="form-row" id="rd_parcelas_row" style="display:none">
@@ -20698,6 +20732,11 @@ async function salvarDespesa() {
   const temDivisaoCC = (document.getElementById('rd_tem_divisaocc')||{}).checked || false;
   const divisaoCC = temDivisaoCC ? (window._rdDivisaoCC||[]) : [];
   const editandoId = window._rdEditandoId || null;
+  const _rdObsNova = ((document.getElementById('rd_obs')||{}).value || '').trim();
+  const _rdObsOrig = editandoId ? String(window._rdObsOriginal || '').trim() : '';
+  const _rdObsFinal = (_rdObsOrig && _rdObsNova !== _rdObsOrig && !_rdObsNova.includes(_rdObsOrig))
+    ? ((_rdObsNova ? _rdObsNova + '\n' : '') + '— Observação anterior (até ' + new Date().toLocaleDateString('pt-BR') + '): ' + _rdObsOrig)
+    : _rdObsNova;
 
   if (!dataLancamento) { showToast('⚠️ Informe a data de lançamento.'); return; }
   if (!categoria) { showToast('⚠️ Selecione a categoria.'); return; }
@@ -20766,7 +20805,7 @@ async function salvarDespesa() {
     Veiculo: (modalidade==='servicos' && ehServicoVeiculo) ? veiculo : (temDivisaoCC ? [...new Set(divisaoCC.map(d=>d.veiculo).filter(Boolean))].join(' + ') : (frotaV ? frotaLabel(frotaV) : (frotaOutroTexto || ''))),
     FrotaItens: frotaItensSel,
     DiariaVeiculoId: diariaVeiculoId, DiariaVeiculoDesc: diariaVeiculoDesc, DiariaVeiculoValor: diariaVeiculoValor,
-    Descricao: descLivre,
+    Descricao: descLivre, Observacao: _rdObsFinal,
     CentroCusto: temDivisaoCC ? divisaoCC.map(d=>d.cc).join(' + ') : cc, Local: local, TipoPagamento: tipoPagamento, FormaPagamento: formaPgto,
     ResponsavelLancamento: responsavel, Empresa: empresa, DataPagamento: dataPagamento, Banco: banco,
     NumMedicao: medicao, Comprovante: comprovanteUrl ? 'Sim' : 'Não',
@@ -20861,7 +20900,8 @@ async function salvarDespesa() {
   showSyncStatus(ok ? (editandoId ? 'Despesa atualizada!' : 'Despesa salva!') : 'Falha ao salvar', ok ? 'ok' : 'err', ok?3000:5000);
 
   // Reset do formulário
-  ['rd_categoria','rd_subcategoria','rd_subcategoria_input','rd_local','rd_desc','rd_valor','rd_forma_pgto',
+  window._rdObsOriginal = ''; { const oa = document.getElementById('rd_obs_anterior'); if (oa) { oa.style.display = 'none'; oa.textContent = ''; } }
+  ['rd_categoria','rd_subcategoria','rd_subcategoria_input','rd_local','rd_desc','rd_obs','rd_valor','rd_forma_pgto',
    'rd_num_parcelas','rd_venc_1parcela','rd_vencimento','rd_responsavel','rd_data_pagamento',
    'rd_banco','rd_medicao','rd_beneficiario','rd_veiculo'].forEach(id => { const e=document.getElementById(id); if (e) e.value=''; });
   const rdLancEl=document.getElementById('rd_lancadopor');if(rdLancEl)rdLancEl.value=window._currentUser?window._currentUser.name:'';
@@ -22243,6 +22283,10 @@ async function rdAbrirEdicaoDespesa(id) {
   }
 
   set('rd_desc', i.Descricao);
+  set('rd_obs', i.Observacao || '');
+  window._rdObsOriginal = i.Observacao || '';
+  { const oa = document.getElementById('rd_obs_anterior');
+    if (oa) { oa.style.display = i.Observacao ? 'block' : 'none'; oa.textContent = i.Observacao ? ('📝 Registrada: ' + i.Observacao) : ''; } }
   set('rd_local', i.Local);
   set('rd_valor', rdNumeroParaMoeda(i.Valor || i.ValorTotal || 0));
 
