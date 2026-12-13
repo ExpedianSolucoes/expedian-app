@@ -14622,7 +14622,7 @@ function transferenciaAbrirModal(par) {
   // window._trfEditando guarda os Ids das duas pontas que já existem (uma
   // transferência "órfã" — sem contrapartida — só tem um dos dois) pra
   // transferenciaSalvar() saber que é um dbAtualizar, não um dbInserir.
-  window._trfEditando = editando ? { despesaId: par.saida ? par.saida.Id : null, receitaId: par.entrada ? par.entrada.Id : null } : null;
+  window._trfEditando = editando ? { despesaId: par.saida ? par.saida.Id : null, receitaId: par.entrada ? par.entrada.Id : null, transferenciaId: (par.saida && par.saida.TransferenciaId) || (par.entrada && par.entrada.TransferenciaId) || '' } : null;
   if (divisaoOrigemAtual.length) {
     const chk = document.getElementById('trforigem_tem_divisaocc'); if (chk) chk.checked = true;
     aprovDivccToggle('trforigem');
@@ -14794,10 +14794,26 @@ async function transferenciaSalvar() {
   // originais dos registros existentes (não embaralha o pareamento).
   let okDespesa, okReceita;
   if (editando) {
-    delete despesa.TransferenciaId; delete despesa.TransferenciaContraparte;
-    delete receita.TransferenciaId; delete receita.TransferenciaContraparte;
-    okDespesa = editando.despesaId ? await dbAtualizar('Despesas', editando.despesaId, despesa) : true;
-    okReceita = editando.receitaId ? await dbAtualizar('Receitas', editando.receitaId, receita) : true;
+    // Correção 13/12/2026: se a transferência tem TransferenciaId mas falta
+    // uma das pontas (ex: recarga do PagBank para o Pré Pago lançada só com a
+    // saída), ao salvar a edição com as duas contas preenchidas a ponta que
+    // falta é criada com o MESMO TransferenciaId — antes a edição só
+    // atualizava a ponta existente e o aviso "Falta a contrapartida" ficava.
+    // Lançamentos de mão única sem TransferenciaId (consórcio, CDB) seguem
+    // como antes: a edição não cria a outra ponta.
+    const tidExistente = editando.transferenciaId || '';
+    const completar = !!tidExistente;
+    if (completar) {
+      despesa.TransferenciaId = tidExistente; despesa.TransferenciaContraparte = contaDestino;
+      receita.TransferenciaId = tidExistente; receita.TransferenciaContraparte = contaOrigem;
+    } else {
+      delete despesa.TransferenciaId; delete despesa.TransferenciaContraparte;
+      delete receita.TransferenciaId; delete receita.TransferenciaContraparte;
+    }
+    okDespesa = editando.despesaId ? await dbAtualizar('Despesas', editando.despesaId, despesa)
+      : (completar ? await dbInserir('Despesas', despesa) : true);
+    okReceita = editando.receitaId ? await dbAtualizar('Receitas', editando.receitaId, receita)
+      : (completar ? await dbInserir('Receitas', receita) : true);
   } else {
     okDespesa = await dbInserir('Despesas', despesa);
     okReceita = await dbInserir('Receitas', receita);
