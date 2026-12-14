@@ -23544,7 +23544,7 @@ async function coletarPrazosDocumentos(flashsPreCarregados) {
       // Ambientais + Supressão + Outras Verificações) — mesmo mecanismo da
       // orientação verbal acima, mas por item (pedido em 22/08/2026).
       const prazoItens = f.PrazoItens || {}, statusCumprItens = f.StatusCumprimentoItens || {};
-      const itensFixos = (FLASH_VERIFICACOES || []).concat(f.TemSupressao ? _flashItensSupressaoFlat() : []);
+      const itensFixos = (flashListaVerificacoes(f.FrenteId, f.RespostasVerificacoes) || []).concat(f.TemSupressao ? _flashItensSupressaoFlat() : []);
       itensFixos.forEach(it => {
         const idKey = it.id || it.cod;
         const marcadoNC = (f.RespostasVerificacoes || {})[idKey] === 'NC' || (f.RespostasSupressao || {})[idKey] === 'NC';
@@ -61540,6 +61540,39 @@ const FLASH_VERIFICACOES = [
   { id: 'aceirospreventivos', label: 'Aceiros/faixas de segurança contra incêndio mantidos ao longo do trecho já aberto (período seco)?', criticidade: 'Média', secao: 'Faixa de Servidão', bloqueante: false, tipoObra: ['linha'] },
   { id: 'travessiacursodagua', label: "Travessia de curso d'água no trecho (se houver) executada sem assoreamento ou dano às margens?", criticidade: 'Alta', secao: 'Travessias', bloqueante: true, tipoObra: ['linha'] },
 ];
+// == Pedido Tiago 14/12/2026: as obras EM ANDAMENTO voltam ao Flash Report
+// como era até 10/12/2026 (checklist de 13 verificações, sem Frente de
+// Serviço, Severidade, Classe de resíduo nem alerta de Reincidência). As
+// mudanças de 11 a 13/12 valem só para as fiscalizações NOVAS (frentes com
+// versaoFiscalizacao 'V2': SED Nova Mamoré II, LDAT Pimenta Bueno/Cacoal e
+// LDAT Cerejeiras/Corumbiara). Sem perda de dado: registros salvos entre 11 e
+// 14/12 com o checklist novo continuam abrindo/gerando PDF com o checklist
+// com que foram feitos (decidido pelos ids das respostas gravadas).
+const FLASH_VERIFICACOES_V1 = [
+  { id: 'epis', label: 'Uso correto de EPIs', criticidade: 'Alta' }, { id: 'residuos', label: 'Coletores de resíduos instalados', criticidade: 'Média' },
+  { id: 'vazamentos', label: 'Ausência de vazamentos', criticidade: 'Alta' }, { id: 'organizada', label: 'Área organizada', criticidade: 'Baixa' },
+  { id: 'condicionantes', label: 'Atendimento às condicionantes', criticidade: 'Alta' },
+  { id: 'kitmitigacao', label: 'Kit de mitigação ambiental completo', criticidade: 'Alta' }, { id: 'baciacontencao', label: 'Bacia de contenção em abastecimento', criticidade: 'Alta' },
+  { id: 'segregacaoresid', label: 'Segregação correta de resíduos', criticidade: 'Alta' }, { id: 'ctrlpoeira', label: 'Controle de poeira / aspersão', criticidade: 'Média' },
+  { id: 'cxdecantacao', label: 'Caixa de decantação operacional', criticidade: 'Média' }, { id: 'fossaoperac', label: 'Sanitários / fossa operacionais', criticidade: 'Média' },
+  { id: 'sinalizamb', label: 'Sinalização ambiental adequada', criticidade: 'Baixa' }, { id: 'ddsregistrado', label: 'DDS Ambiental registrado', criticidade: 'Baixa' },
+];
+const _FLASH_IDS_VERIF_V1 = new Set(FLASH_VERIFICACOES_V1.map(i => i.id));
+const _FLASH_IDS_VERIF_V2 = new Set(FLASH_VERIFICACOES.map(i => i.id));
+function flashNovaMetodologia(frenteId) {
+  const f = FLASH_FRENTES.find(x => x.id === frenteId);
+  return !!(f && f.versaoFiscalizacao === 'V2');
+}
+function flashListaVerificacoes(frenteId, respostasVerif) {
+  // Registro já preenchido: abre sempre com o checklist com que foi feito
+  // (inclusive registros antigos das 3 obras novas, feitos antes de 12/12).
+  const ks = Object.keys(respostasVerif || {});
+  const temV1 = ks.some(k => _FLASH_IDS_VERIF_V1.has(k)), temV2 = ks.some(k => _FLASH_IDS_VERIF_V2.has(k));
+  if (temV2 && !temV1) return FLASH_VERIFICACOES;
+  if (temV1 && !temV2) return FLASH_VERIFICACOES_V1;
+  // Registro novo (ainda sem respostas): decide pela obra.
+  return flashNovaMetodologia(frenteId) ? FLASH_VERIFICACOES : FLASH_VERIFICACOES_V1;
+}
 // Tipo real da obra ('canteiro'/'linha'), lido de FLASH_FRENTES — mesmo
 // padrão de lookup já usado em flashOpcoesFrenteServico().
 function flashTipoFrente(frenteId) {
@@ -61556,10 +61589,10 @@ function flashTipoFrente(frenteId) {
 // - item sem `tipoObra` vale pra qualquer tipo de obra; com `tipoObra`
 //   (array), só aparece se o tipo da frente selecionada estiver nessa
 //   lista — vale junto com a regra de atividade (as duas precisam valer).
-function flashVerificacoesAplicaveis(respostasAtividades, frenteId) {
+function flashVerificacoesAplicaveis(respostasAtividades, frenteId, respostasVerif) {
   const resp = respostasAtividades || {};
   const tipo = flashTipoFrente(frenteId);
-  return FLASH_VERIFICACOES.filter(it => {
+  return flashListaVerificacoes(frenteId, respostasVerif).filter(it => {
     if (it.atividadeVinculada && !flashAtividadeFoiAcompanhada(resp[it.atividadeVinculada])) return false;
     if (it.tipoObra && (!tipo || !it.tipoObra.includes(tipo))) return false;
     return true;
@@ -61672,6 +61705,7 @@ function flashOpcoesFrenteServico(frenteId) {
 // Campo opcional no topo do formulário (ao lado de Frente/Trecho) — some
 // sozinho se a frente selecionada não tiver tipo reconhecido.
 function flashHtmlCampoFrenteServico(d) {
+  if (!flashNovaMetodologia(d.frenteId) && !d.frenteServico) return ''; // obras em andamento: como até 10/12
   const opcoes = flashOpcoesFrenteServico(d.frenteId);
   if (!opcoes.length) return '';
   return `
@@ -61692,6 +61726,7 @@ function flashSeveridadeItem(id, valor) {
   window._flashData.severidadeItens[id] = valor;
 }
 function flashHtmlSeveridadeItem(id, severidadeAtual) {
+  if (!flashNovaMetodologia((window._flashData || {}).frenteId) && !severidadeAtual) return '';
   const idAttr = String(id).replace(/'/g, "\\'");
   return `
   <div class="form-group" style="margin:6px 0 0"><label style="font-size:.68rem">⚠️ Severidade</label>
@@ -61714,6 +61749,7 @@ function flashClasseResiduoItem(id, valor) {
   window._flashData.classeResiduoItens[id] = valor;
 }
 function flashHtmlClasseResiduoItem(id, classeAtual) {
+  if (!flashNovaMetodologia((window._flashData || {}).frenteId) && !classeAtual) return '';
   const idAttr = String(id).replace(/'/g, "\\'");
   return `
   <div class="form-group" style="margin:6px 0 0"><label style="font-size:.68rem">🗑️ Classe do resíduo (NBR 10.004)</label>
@@ -61742,6 +61778,7 @@ function flashContarReincidencia(frenteId, frenteServico, itemId, idExcluir) {
   return count;
 }
 function flashHtmlReincidenciaBadge(frenteId, frenteServico, itemId) {
+  if (!flashNovaMetodologia(frenteId)) return '';
   const n = flashContarReincidencia(frenteId, frenteServico, itemId, window._flashRegistroAtualId);
   if (!n) return '';
   return `<div style="margin-top:4px;font-size:.68rem;font-weight:700;color:#b8730a">⚠️ Reincidente — Não Conforme em ${n} vistoria${n === 1 ? '' : 's'} anterior${n === 1 ? '' : 'es'}${frenteServico ? ' nesta frente de serviço' : ' nesta frente'}.</div>`;
@@ -61875,7 +61912,7 @@ function flashCalcularIdaOutras(outras) {
 }
 
 function flashCalcularIdaV2(f) {
-  const verif = flashCalcularIdaFlat(FLASH_VERIFICACOES, f.RespostasVerificacoes || {});
+  const verif = flashCalcularIdaFlat(flashListaVerificacoes(f.FrenteId, f.RespostasVerificacoes), f.RespostasVerificacoes || {});
   let acc = verif;
   if (f.TemSupressao) {
     const supr = flashCalcularIdaCatalogo(FLASH_ITENS_SUPRESSAO, f.RespostasSupressao || {});
@@ -61901,7 +61938,7 @@ function flashCalcularIdaV2(f) {
 // (pedido em 15/08/2026 — a descrição tem que vir editável, pronta pra revisão).
 function flashItensNaoConformesDetalhe(f) {
   if (!f || f.Modelo !== 'v2') return [];
-  const linhas = flashLinhasVerificacoesNormalizadas(FLASH_VERIFICACOES, f.RespostasVerificacoes, f.ObsItens, f.OutrasVerificacoes)
+  const linhas = flashLinhasVerificacoesNormalizadas(flashListaVerificacoes(f.FrenteId, f.RespostasVerificacoes), f.RespostasVerificacoes, f.ObsItens, f.OutrasVerificacoes)
     .filter(l => l.resposta === 'NC')
     .map(l => l.label + (l.obs ? ' — ' + l.obs : ''));
   if (f.TemSupressao) {
@@ -62194,7 +62231,7 @@ function flashParsearTextoPdf(texto) {
     Object.assign(dados.obsItens, r.obs);
   }
   if (idxVerif >= 0) {
-    const r = _flashParsearBlocoChecklist(texto, FLASH_VERIFICACOES, idxVerif, fimVerif);
+    const r = _flashParsearBlocoChecklist(texto, FLASH_VERIFICACOES_V1.concat(FLASH_VERIFICACOES), idxVerif, fimVerif);
     if (Object.keys(r.respostas).length) { dados.respostasVerificacoes = r.respostas; campos += Object.keys(r.respostas).length; }
     Object.assign(dados.obsItens, r.obs);
     Object.assign(dados.severidadeItens, r.severidade);
@@ -62730,7 +62767,7 @@ function flashHtmlVerificacoesTabela(d) {
   // — porque é aqui que os itens pesam de fato no cálculo do IDA%.
   const mostrarSupressao = flashAtividadeFoiAcompanhada((d.respostasAtividades || {})['supressao']);
   let _flashVerifSecaoAnt = null;
-  const linhas = flashVerificacoesAplicaveis(d.respostasAtividades, d.frenteId).map(it => {
+  const linhas = flashVerificacoesAplicaveis(d.respostasAtividades, d.frenteId, d.respostasVerificacoes).map(it => {
     const r = resp[it.id] || '';
     const peso = flashPesoItem(it.criticidade);
     let headerSecao = '';
@@ -62778,7 +62815,7 @@ function flashHtmlOutrasVerificacoes(d) {
       <td style="padding:5px 6px;border-bottom:1px solid var(--border);vertical-align:top">
         <input value="${(o.descricao || '').replace(/"/g,'&quot;')}" oninput="flashCampoOutraVerificacao('${o.id}', 'descricao', this.value)" placeholder="Descreva a verificação..." style="width:100%;font-size:.76rem;padding:3px 6px;border:1px solid var(--border);border-radius:5px">
         ${o.resposta==='NC' ? `<textarea placeholder="Descreva a não conformidade..." oninput="flashCampoOutraVerificacao('${o.id}', 'obs', this.value)" style="width:100%;margin-top:5px;font-size:.72rem;padding:4px 7px;border:1px solid var(--border);border-radius:5px;font-family:inherit" rows="2">${(o.obs || '').replace(/</g,'&lt;')}</textarea>
-        <div class="form-group" style="margin:6px 0 0"><label style="font-size:.68rem">⚠️ Severidade</label>
+        ${(flashNovaMetodologia(d.frenteId) || o.severidade || o.classeResiduo) ? `<div class="form-group" style="margin:6px 0 0"><label style="font-size:.68rem">⚠️ Severidade</label>
           <select onchange="flashCampoOutraVerificacao('${o.id}', 'severidade', this.value)" style="font-size:.72rem;padding:3px 6px">
             <option value="">-- Selecione --</option>
             ${FLASH_SEVERIDADES.map(s => `<option ${o.severidade === s ? 'selected' : ''}>${s}</option>`).join('')}
@@ -62789,7 +62826,7 @@ function flashHtmlOutrasVerificacoes(d) {
             <option value="">-- N/A --</option>
             ${FLASH_CLASSES_RESIDUO.map(c => `<option ${o.classeResiduo === c ? 'selected' : ''}>${c}</option>`).join('')}
           </select>
-        </div>
+        </div>` : ''}
         ${flashHtmlPrazoCumprimentoOutra(o)}` : ''}
       </td>
       <td style="padding:5px 6px;border-bottom:1px solid var(--border);vertical-align:top">
@@ -63125,14 +63162,14 @@ function flashVerRegistro(id) {
     <div style="font-size:10px;color:#888;margin-top:3px">IDA = Verificações${f.TemSupressao ? '+Supressão' : ''} (peso A=3 M=2 B=1). NA não conta.</div>
   </div>
   ${flashHtmlAtividadesLeitura(f)}
-  ${flashHtmlVerificacoesTabelaLeitura('🔍 Verificações Ambientais no Dia', flashVerificacoesAplicaveis(f.RespostasAtividades, f.FrenteId), f.RespostasVerificacoes, f.ObsItens, f.OutrasVerificacoes, f.PrazoItens, f.DataCumprimentoItens, f.StatusCumprimentoItens)}
+  ${flashHtmlVerificacoesTabelaLeitura('🔍 Verificações Ambientais no Dia', flashVerificacoesAplicaveis(f.RespostasAtividades, f.FrenteId, f.RespostasVerificacoes), f.RespostasVerificacoes, f.ObsItens, f.OutrasVerificacoes, f.PrazoItens, f.DataCumprimentoItens, f.StatusCumprimentoItens)}
   ${f.TemSupressao ? flashHtmlTabelaV2(FLASH_ITENS_SUPRESSAO, f.RespostasSupressao, f.ObsItens, f.PrazoItens, f.DataCumprimentoItens, f.StatusCumprimentoItens) : ''}
   ${(() => { const tem = Object.entries(f.ckOcorrencias||{}).some(([k,v])=>v && k!=='semocorr'); return tem ? grupoHtml('⚠️ Ocorrências (histórico)', 'ckOcorrencias', FLASH_OCORRENCIAS_V2) : ''; })()}
   ${f.OutraOcorrencia ? `<div style="margin-bottom:8px"><strong>Outras observações:</strong> ${f.OutraOcorrencia}</div>` : ''}
   ` : `
   ${grupoHtml('✅ Atividades acompanhadas', 'ckAtividades', FLASH_ATIVIDADES)}
   ${f.OutraAtividade ? `<div style="margin-bottom:8px"><strong>Outras atividades:</strong> ${f.OutraAtividade}</div>` : ''}
-  ${grupoHtml('🔍 Verificações ambientais', 'ckVerificacoes', FLASH_VERIFICACOES)}
+  ${grupoHtml('🔍 Verificações ambientais', 'ckVerificacoes', FLASH_VERIFICACOES_V1)}
   ${grupoHtml('⚠️ Ocorrências', 'ckOcorrencias', FLASH_OCORRENCIAS)}
   ${f.OutraOcorrencia ? `<div style="margin-bottom:8px"><strong>Outra ocorrência:</strong> ${f.OutraOcorrencia}</div>` : ''}
   `}
@@ -63163,7 +63200,7 @@ function flashCalcularPontuacao(f) {
     const temOcorr = r.naoConformes > 0;
     return { pct: r.pct, temOcorr, conforme: !temOcorr };
   }
-  const totalItens = FLASH_ATIVIDADES.length + FLASH_VERIFICACOES.length;
+  const totalItens = FLASH_ATIVIDADES.length + FLASH_VERIFICACOES_V1.length;
   const marcadosAtiv = Object.values(f.ckAtividades || {}).filter(Boolean).length;
   const marcadosVerif = Object.values(f.ckVerificacoes || {}).filter(Boolean).length;
   const pct = totalItens ? ((marcadosAtiv + marcadosVerif) / totalItens) * 100 : null;
@@ -63184,7 +63221,7 @@ function flashCalcularStatusResolucaoNC(f) {
   if (f.Modelo !== 'v2') return null;
   const prazoItens = f.PrazoItens || {}, dataCumprItens = f.DataCumprimentoItens || {}, statusCumprItens = f.StatusCumprimentoItens || {};
   let totalNC = 0, resolvidos = 0, foraDoPrazo = 0;
-  const itensFixos = (FLASH_VERIFICACOES || []).concat(f.TemSupressao ? _flashItensSupressaoFlat() : []);
+  const itensFixos = (flashListaVerificacoes(f.FrenteId, f.RespostasVerificacoes) || []).concat(f.TemSupressao ? _flashItensSupressaoFlat() : []);
   itensFixos.forEach(it => {
     const idKey = it.id || it.cod;
     const marcadoNC = (f.RespostasVerificacoes || {})[idKey] === 'NC' || (f.RespostasSupressao || {})[idKey] === 'NC';
@@ -63217,7 +63254,7 @@ function flashListarItensNCAtendidos(f) {
   if (f.Modelo !== 'v2') return [];
   const prazoItens = f.PrazoItens || {}, dataCumprItens = f.DataCumprimentoItens || {}, statusCumprItens = f.StatusCumprimentoItens || {};
   const fotosItens = f.FotosCumprimentoItens || {};
-  const itensFixos = (FLASH_VERIFICACOES || []).concat(f.TemSupressao ? _flashItensSupressaoFlat() : []);
+  const itensFixos = (flashListaVerificacoes(f.FrenteId, f.RespostasVerificacoes) || []).concat(f.TemSupressao ? _flashItensSupressaoFlat() : []);
   const lista = [];
   itensFixos.forEach(it => {
     const idKey = it.id || it.cod;
@@ -63272,7 +63309,7 @@ function flashHtmlHistorico() {
     const marcadosVerif = Object.values(f.ckVerificacoes || {}).filter(Boolean).length;
     const linhaDetalhe = detalheV2
       ? `📋 IDA${f.TemSupressao ? ' · 🌳 c/ supressão' : ''}${(f.fotos||[]).length ? ' · 📷 ' + f.fotos.length : ''}${pct!=null ? ' · 📊 '+pct.toFixed(0)+'%' : ''}`
-      : `✅ ${marcadosAtiv}/${FLASH_ATIVIDADES.length} atividades · ${marcadosVerif}/${FLASH_VERIFICACOES.length} verificações${(f.fotos||[]).length ? ' · 📷 ' + f.fotos.length : ''}${pct!=null ? ' · 📊 '+pct.toFixed(0)+'%' : ''}`;
+      : `✅ ${marcadosAtiv}/${FLASH_ATIVIDADES.length} atividades · ${marcadosVerif}/${FLASH_VERIFICACOES_V1.length} verificações${(f.fotos||[]).length ? ' · 📷 ' + f.fotos.length : ''}${pct!=null ? ' · 📊 '+pct.toFixed(0)+'%' : ''}`;
     // Só a Diretoria exclui direto; colaborador/coordenador precisam solicitar
     // com motivo, e a Diretoria aprova/rejeita — ver flashSolicitarExclusao()/
     // flashResponderSolicitacaoExclusao() (decisão de 14/08/2026).
@@ -63523,7 +63560,7 @@ function pageChecklistFlash() {
     ${flashGrupoCheckboxesHtml('✅ Atividades Acompanhadas', FLASH_ATIVIDADES, 'ckAtividades')}
     <div class="form-group" style="margin-bottom:10px"><label>Outras atividades</label><input value="${(d.outraativ || '').replace(/"/g, '&quot;')}" oninput="flashCampo('outraativ', this.value)" placeholder="Descreva outras atividades acompanhadas..."></div>
 
-    ${flashGrupoCheckboxesHtml('🔍 Verificações Ambientais', FLASH_VERIFICACOES, 'ckVerificacoes')}
+    ${flashGrupoCheckboxesHtml('🔍 Verificações Ambientais', FLASH_VERIFICACOES_V1, 'ckVerificacoes')}
 
     ${flashGrupoCheckboxesHtml('⚠️ Ocorrências / Não Conformidades', FLASH_OCORRENCIAS, 'ckOcorrencias')}
     <div class="form-group" style="margin-bottom:10px"><label>Outra ocorrência</label><input value="${(d.outraocorr || '').replace(/"/g, '&quot;')}" oninput="flashCampo('outraocorr', this.value)" placeholder="Descreva se houver outra ocorrência..."></div>
@@ -63856,7 +63893,7 @@ async function _flashGerarDoc(d, numOverride) {
       const obsLines = (l.resposta === 'NC' && l.obs) ? doc.splitTextToSize('Obs: ' + l.obs, colDesc - 0.35) : [];
       const severidadeLines = (l.resposta === 'NC' && l.severidade) ? doc.splitTextToSize('Severidade: ' + l.severidade, colDesc - 0.35) : [];
       const classeLines = (l.resposta === 'NC' && l.classeResiduo) ? doc.splitTextToSize('Classe do resíduo: ' + l.classeResiduo, colDesc - 0.35) : [];
-      const nReinc = l.resposta === 'NC' ? flashContarReincidencia(frenteId, frenteServico, l.id, window._flashRegistroAtualId) : 0;
+      const nReinc = (l.resposta === 'NC' && flashNovaMetodologia(frenteId)) ? flashContarReincidencia(frenteId, frenteServico, l.id, window._flashRegistroAtualId) : 0;
       const reincTxt = nReinc ? ('Reincidente — Não Conforme em ' + nReinc + ' vistoria' + (nReinc === 1 ? '' : 's') + ' anterior' + (nReinc === 1 ? '' : 'es') + (frenteServico ? ' nesta frente de serviço' : ' nesta frente') + '.') : '';
       const reincLines = reincTxt ? doc.splitTextToSize(reincTxt, colDesc - 0.35) : [];
       const bloqTxt = (l.resposta === 'NC' && l.bloqueante) ? 'Item bloqueante — Não Conforme aqui pode justificar paralisação da atividade.' : '';
@@ -63935,7 +63972,7 @@ async function _flashGerarDoc(d, numOverride) {
         const obsLines = (r === 'NC' && obs) ? doc.splitTextToSize('Obs: ' + obs, colDesc - 0.35) : [];
         const severidade = severidadeItens && severidadeItens[it.cod];
         const severidadeLines = (r === 'NC' && severidade) ? doc.splitTextToSize('Severidade: ' + severidade, colDesc - 0.35) : [];
-        const nReinc = r === 'NC' ? flashContarReincidencia(frenteId, frenteServico, it.cod, window._flashRegistroAtualId) : 0;
+        const nReinc = (r === 'NC' && flashNovaMetodologia(frenteId)) ? flashContarReincidencia(frenteId, frenteServico, it.cod, window._flashRegistroAtualId) : 0;
         const reincTxt = nReinc ? ('Reincidente — Não Conforme em ' + nReinc + ' vistoria' + (nReinc === 1 ? '' : 's') + ' anterior' + (nReinc === 1 ? '' : 'es') + (frenteServico ? ' nesta frente de serviço' : ' nesta frente') + '.') : '';
         const reincLines = reincTxt ? doc.splitTextToSize(reincTxt, colDesc - 0.35) : [];
         const prazoTxt = (r === 'NC' && prazoItens && prazoItens[it.cod]) ? flashTextoPrazoCumprimento(prazoItens[it.cod], (dataCumprimentoItens||{})[it.cod], (statusCumprimentoItens||{})[it.cod]) : '';
@@ -63996,7 +64033,7 @@ async function _flashGerarDoc(d, numOverride) {
     checklistGridAtividadesPdf('ATIVIDADES ACOMPANHADAS NO DIA', FLASH_ATIVIDADES, d.respostasAtividades);
     if (d.outraativ) { doc.setFont('helvetica','italic'); doc.setFontSize(9); doc.setTextColor(80,80,80); doc.text('Outras: ' + d.outraativ, ML+0.3, y); y += 0.5; }
 
-    checklistTabelaVerificacoesPdf('VERIFICACOES AMBIENTAIS NO DIA', flashVerificacoesAplicaveis(d.respostasAtividades, d.frenteId), d.respostasVerificacoes, d.obsItens, d.outrasVerificacoes, d.prazoItens, d.dataCumprimentoItens, d.statusCumprimentoItens, d.severidadeItens, d.classeResiduoItens, d.frenteId, d.frenteServico);
+    checklistTabelaVerificacoesPdf('VERIFICACOES AMBIENTAIS NO DIA', flashVerificacoesAplicaveis(d.respostasAtividades, d.frenteId, d.respostasVerificacoes), d.respostasVerificacoes, d.obsItens, d.outrasVerificacoes, d.prazoItens, d.dataCumprimentoItens, d.statusCumprimentoItens, d.severidadeItens, d.classeResiduoItens, d.frenteId, d.frenteServico);
 
     if (d.temSupressao) checklistTabelaSupressaoPdf(FLASH_ITENS_SUPRESSAO, d.respostasSupressao, d.obsItens, d.prazoItens, d.dataCumprimentoItens, d.statusCumprimentoItens, d.severidadeItens, d.frenteId, d.frenteServico);
 
@@ -64010,7 +64047,7 @@ async function _flashGerarDoc(d, numOverride) {
     checklistGrid('ATIVIDADES ACOMPANHADAS', FLASH_ATIVIDADES, d.ckAtividades || {}, true);
     if (d.outraativ) { doc.setFont('helvetica','italic'); doc.setFontSize(9); doc.setTextColor(80,80,80); doc.text('Outras: ' + d.outraativ, ML+0.3, y); y += 0.5; }
 
-    checklistGrid('VERIFICACOES AMBIENTAIS', FLASH_VERIFICACOES, d.ckVerificacoes || {}, true);
+    checklistGrid('VERIFICACOES AMBIENTAIS', FLASH_VERIFICACOES_V1, d.ckVerificacoes || {}, true);
 
     checklistGrid('OCORRENCIAS / NAO CONFORMIDADES', FLASH_OCORRENCIAS, d.ckOcorrencias || {}, false);
     if (d.outraocorr) { doc.setFont('helvetica','italic'); doc.setFontSize(9); doc.setTextColor(80,80,80); doc.text('Outra: ' + d.outraocorr, ML+0.3, y); y += 0.5; }
