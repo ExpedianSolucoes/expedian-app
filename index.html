@@ -380,6 +380,19 @@
   .data-table-compact { font-size: .72rem; }
   .data-table-compact th { padding: 6px 8px; }
   .data-table-compact td { padding: 6px 8px; }
+  /* Listas de Receitas/Despesas (pedido Tiago 17/12/2026): colunas de
+     Cliente/Descrição e Centro de custo mais largas, ações num só lugar. */
+  .data-table .fin-col-larga { min-width: 230px; max-width: 320px; white-space: normal; word-break: break-word; }
+  .data-table td.fin-acoes-cell { text-align: right; white-space: nowrap; vertical-align: top; }
+  .fin-acoes-linha { display: flex; gap: 4px; justify-content: flex-end; align-items: center; }
+  .fin-acoes-sub { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; margin-top: 4px; }
+  .fin-btn-baixa { padding: 3px 8px !important; font-size: .66rem !important; background: var(--green-main) !important; }
+  .fin-btn-menu { padding: 3px 8px !important; font-size: .66rem !important; }
+  .data-table td .status-pill { white-space: nowrap; }
+  .fin-menu-acoes { position: fixed; z-index: 10000; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 4px; min-width: 190px; }
+  .fin-menu-acoes button { display: block; width: 100%; text-align: left; background: transparent; border: 0; padding: 8px 12px; border-radius: 7px; font-size: .8rem; cursor: pointer; color: var(--text); font-family: inherit; }
+  .fin-menu-acoes button:hover { background: var(--surface2); }
+  .fin-menu-acoes button.perigo { color: var(--red); }
 
   /* Barra de rolagem horizontal sempre visível nos containers "overflow-x:auto" de tabela
      (sem isso, em Mac/alguns navegadores a barra some e parece que não dá pra ver a tabela
@@ -4746,7 +4759,7 @@ async function prestGestorSugerirBMs(inp) {
   try { meds = await medicoesParaCC(inp.dataset.cc); } catch (e) {}
   meds = (meds || []).filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status))
     .sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
-  dl.innerHTML = meds.map(m => `<option value="${_prestEsc(m.NumMedicao)}">${_prestEsc(m.NumMedicao)} — ${_prestEsc(m.Descricao || '')}</option>`).join('');
+  dl.innerHTML = meds.map(m => bmRotuloOpcao(m)).join('');
   dl.dataset.ok = '1';
 }
 async function prestGestorAprovarComBM(id) {
@@ -5335,7 +5348,7 @@ async function prestFrentesSugerirBM(pfx, idx) {
   let meds = [];
   try { meds = await medicoesParaCC(_ccIdPuro(cc)); } catch (e) { meds = []; }
   meds = (meds || []).slice().sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
-  if (dl) dl.innerHTML = meds.map(m => `<option value="${_prestEsc(m.NumMedicao)}">${_prestEsc(m.NumMedicao)} — ${_prestEsc(m.Descricao || '')} (${_prestEsc(m.Status || '')})</option>`).join('');
+  if (dl) dl.innerHTML = meds.map(m => bmRotuloOpcao(m)).join('');
   const abertas = meds.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
   if (hint) hint.textContent = meds.length
     ? (abertas.length ? `Medições em aberto: ${abertas.map(m => m.NumMedicao).join(', ')} — preencha só se for contrato mensal.` : 'Medições cadastradas já faturadas/concluídas. Contrato mensal? Informe o próximo BM; por demanda, deixe em branco.')
@@ -6916,6 +6929,108 @@ async function carregarPrestacoes() {
    ficam todos listados no consolidado (ComprovantesOrigem); os originais são
    excluídos depois, com um histórico de auditoria salvo no registro novo
    (HistoricoConsolidacaoPrestacao). -- */
+
+/* -- Consolidação SEM PERDA DE INFORMAÇÃO (pedido Tiago 17/12/2026: "quando
+   eu consolido lançamento ele está perdendo informações tipo de fornecedor,
+   descrição, rateio, veículos e não pode perder nenhuma informação").
+   Regras:
+   1) cada linha do rateio (DivisaoCC) carrega os dados do lançamento original
+      de onde veio: fornecedor, descrição, tipo (Modalidade), categoria,
+      subcategoria, veículo, NF, data e o Id original — a planilha financeira
+      usa esses dados linha a linha (_planDesejadas);
+   2) todo campo que é IGUAL em todos os originais é copiado pro consolidado;
+   3) campos de texto que diferem são juntados (Fornecedor "A + B",
+      Veículo, Município, NF, Frente) em vez de ficarem em branco;
+   4) o histórico guarda o registro ORIGINAL COMPLETO de cada lançamento
+      (_completo:true), o que permite "Desfazer consolidação". -- */
+const _CONSOL_EXCLUIR = /^(Id|id|Title|Created|Modified|Author|Editor|ETag|_.*|Valor|ValorTotal|CentroCusto|NumMedicao|Status|DivisaoCC|ComprovanteUrl|ComprovanteNome|ComprovantesOrigem|Historico.*|.*Id|.*Ids|Origem.*|Enviado.*|Lote.*|Transferencia.*|Provisorio|Concilia.*|Confer.*|DataConferencia|Aprov.*|DataAprovacao.*|Sync.*|Plan.*|DataLancamento|DataDespesa|Vencimento|DataPagamento|Banco|BancoPagamento|Fornecedor|Descricao|Observacoes|Veiculo|Municipio|NumeroNF|Frente|Categoria|Subcategoria|NaturezaEconomica|FormaPagamento|Parcelamento|TipoPagamento|NumParcela|NumParcelas|TotalParcelas|TipoParcelamento|Responsavel|ResponsavelLancamento|LancadoPor|EnviadoPor)$/;
+function _consolCamposComuns(itens) {
+  const out = {}, chaves = new Set();
+  itens.forEach(r => Object.keys(r || {}).forEach(k => chaves.add(k)));
+  chaves.forEach(k => {
+    if (_CONSOL_EXCLUIR.test(k)) return;
+    const v0 = JSON.stringify(itens[0][k]);
+    if (v0 === undefined || v0 === '""' || v0 === 'null') return;
+    if (itens.every(r => JSON.stringify(r[k]) === v0)) out[k] = JSON.parse(v0);
+  });
+  return out;
+}
+function _consolUnicos(lista, sep) {
+  return Array.from(new Set(lista.map(v => String(v == null ? '' : v).trim()).filter(Boolean))).join(sep || ' + ');
+}
+function _consolRateio(itens, cfg) {
+  const linhas = [];
+  itens.forEach(r => {
+    const partes = (r.DivisaoCC && r.DivisaoCC.length) ? r.DivisaoCC : [{ cc: r.CentroCusto || '', medicao: r.NumMedicao || '', valor: r.Valor || 0 }];
+    partes.forEach(p => {
+      const l = Object.assign({}, p, { cc: p.cc || '', medicao: p.medicao || '', valor: Math.round((Number(p.valor) || 0) * 100) / 100 });
+      const extra = {
+        fornecedor: cfg.fornecedor(r), descricao: cfg.descricao(r), veiculo: r.Veiculo || '',
+        modalidade: r.Modalidade || '', categoria: r.Categoria || '', subcategoria: r.Subcategoria || '',
+        colaborador: r.Colaborador || '', beneficiario: r.Beneficiario || '', nf: r.NumeroNF || '',
+        formaPagamento: r.FormaPagamento || '', data: r[cfg.campoData] || '', origemId: r.Id,
+      };
+      Object.keys(extra).forEach(k => { if ((l[k] === undefined || l[k] === '') && extra[k] !== '' && extra[k] != null) l[k] = extra[k]; });
+      linhas.push(l);
+    });
+  });
+  return linhas;
+}
+function _consolHistoricoCompleto(itens, campoData) {
+  return itens.map(r => Object.assign(JSON.parse(JSON.stringify(r)), { Data: r[campoData] || '', _completo: true }));
+}
+function _consolDescricao(itens, cfg) {
+  const descs = itens.map(cfg.descricao).map(v => String(v || '').trim()).filter(Boolean);
+  const unicas = Array.from(new Set(descs));
+  if (unicas.length === 1 && descs.length === itens.length) return unicas[0];
+  const fmt = v => 'R$ ' + (Number(v) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return 'Consolidação de ' + itens.length + ' lançamentos: ' + itens.map(r => {
+    const f = cfg.fornecedor(r) || '—', d = String(cfg.descricao(r) || '').trim();
+    return f + (d && d !== f ? ' — ' + d : '') + (r.Veiculo ? ' [' + r.Veiculo + ']' : '') + ' (' + fmt(r.Valor) + ')';
+  }).join('; ');
+}
+/* Detalhe de uma linha de rateio (usado nos modais de visualização). */
+function _consolDetalheLinhaHtml(d) {
+  if (!d) return '';
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const partes = [];
+  if (d.fornecedor) partes.push('🏷️ ' + esc(d.fornecedor));
+  if (d.descricao && d.descricao !== d.fornecedor) partes.push(esc(d.descricao));
+  if (d.subcategoria) partes.push(esc(d.subcategoria));
+  if (d.veiculo) partes.push('🚗 ' + esc(d.veiculo));
+  if (d.nf) partes.push('NF ' + esc(d.nf));
+  return partes.length ? `<div style="font-size:.68rem;color:var(--text-muted);font-weight:400;margin-top:2px">${partes.join(' · ')}</div>` : '';
+}
+/* -- Desfazer consolidação: recria os lançamentos originais (registro
+   completo guardado no histórico) e exclui o consolidado. Só para
+   consolidações feitas a partir de 17/12/2026 (histórico completo) e só
+   enquanto o consolidado não foi conciliado/conferido. -- */
+async function finDesfazerConsolidacao(tabela, id) {
+  if (currentProfile !== 'diretoria') { showToast('⛔ Restrito à Diretoria.'); return; }
+  const campoHist = tabela === 'Despesas' ? 'HistoricoConsolidacaoDespesa' : 'HistoricoConsolidacaoPrestacao';
+  let lista = [];
+  try { lista = await dbLerSeguro(tabela); } catch (e) { lista = []; }
+  const r = (lista || []).find(x => x.Id === id);
+  if (!r) { showToast('⚠️ Lançamento não encontrado.'); return; }
+  const hist = r[campoHist] || [];
+  if (!hist.length || !hist.every(h => h && h._completo)) { showToast('⚠️ Esta consolidação é antiga (antes de 17/12/2026) e não guardou os originais completos — não dá pra desfazer automaticamente.'); return; }
+  if (r.Conciliado === 'Sim' || r.Conferido) { showToast('⚠️ Este lançamento já foi conferido/conciliado — desfaça a conferência/conciliação antes.'); return; }
+  if (!confirm('Desfazer a consolidação?\n\nOs ' + hist.length + ' lançamentos originais voltam exatamente como eram (com o status que tinham antes) e este lançamento consolidado é excluído.')) return;
+  showToast('↩️ Desfazendo consolidação...');
+  let ok = 0;
+  for (const h of hist) {
+    const novo = JSON.parse(JSON.stringify(h));
+    ['Id', 'id', 'Created', 'Modified', 'ETag', '_etag', '_completo', 'Data'].forEach(k => { delete novo[k]; });
+    novo.RestauradoDeConsolidacao = id;
+    try { const ins = await dbInserir(tabela, novo); if (ins && ins.Id) ok++; } catch (e) { console.warn('[Desfazer consolidação]', e); }
+  }
+  if (ok !== hist.length) { showToast('❌ Só ' + ok + ' de ' + hist.length + ' originais foram recriados — o consolidado NÃO foi excluído. Confira a lista.'); return; }
+  await dbRemover(tabela, id).catch(() => {});
+  showToast('✅ Consolidação desfeita: ' + ok + ' lançamentos restaurados.');
+  ['rd-view-modal', 'pc-view-modal'].forEach(m => { const el = document.getElementById(m); if (el) el.remove(); });
+  if (tabela === 'Despesas') carregarDespesas(); else carregarPrestacoes();
+}
+
 function pcPodeConsolidar(i) {
   // Lançamento parcelado já aprovado e enviado pra Contas a Pagar tem o
   // pagamento controlado por lá (ver _enviarPrestacaoParaContasPagar) —
@@ -6991,6 +7106,7 @@ function pcAtualizarBarraSelecao() {
    aprovado" — diferente da convenção de somar usada na consolidação de DAS,
    que continua assim por enquanto). -- */
 function _pcMontarRateioConsolidado(itens) {
+  return _consolRateio(itens, { fornecedor: r => r.Fornecedor || '', descricao: r => r.Observacoes || '', campoData: 'DataDespesa' });
   const linhas = [];
   itens.forEach(r => {
     const partes = (r.DivisaoCC && r.DivisaoCC.length) ? r.DivisaoCC : [{ cc: r.CentroCusto || '', medicao: r.NumMedicao || '', valor: r.Valor || 0 }];
@@ -7039,7 +7155,7 @@ function pcAbrirConsolidar() {
       <div style="font-size:.76rem;font-weight:700;margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted)">Rateio resultante</div>
       <div style="margin-bottom:14px">
         ${rateio.map(d => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:.8rem">
-          <span>${d.cc||'—'}${d.medicao?(' · Medição '+d.medicao):''}</span>
+          <span>${d.cc||'—'}${d.medicao?(' · Medição '+d.medicao):''}${_consolDetalheLinhaHtml(d)}</span>
           <span style="font-weight:700;white-space:nowrap">${fmtMoeda(d.valor)}</span>
         </div>`).join('')}
       </div>
@@ -7087,7 +7203,8 @@ async function pcConfirmarConsolidar() {
   const ccsUnicos = Array.from(new Set(rateio.map(d => d.cc))).filter(Boolean);
   const soma = itens.reduce((s,r)=>s+(r.Valor||0),0);
   const fornecedoresUnicos = Array.from(new Set(itens.map(r => r.Fornecedor).filter(Boolean)));
-  const fornecedorTxt = fornecedoresUnicos.length === 1 ? fornecedoresUnicos[0] : (fornecedoresUnicos.length + ' fornecedores');
+  const fornecedorTxt = _consolUnicos(fornecedoresUnicos);
+  const _cfgPc = { fornecedor: r => r.Fornecedor || '', descricao: r => r.Observacoes || '', campoData: 'DataDespesa' };
   const categoriasUnicas = new Set(itens.map(r => r.Categoria||''));
   const subcategoriasUnicas = new Set(itens.map(r => r.Subcategoria||''));
   const formasPgtoUnicas = new Set(itens.map(r => r.FormaPagamento||''));
@@ -7099,17 +7216,17 @@ async function pcConfirmarConsolidar() {
   const comprovantesOrigem = itens.filter(r => r.ComprovanteUrl).map(r => ({
     url: r.ComprovanteUrl, nome: r.ComprovanteNome || '', fornecedor: r.Fornecedor || '', valor: r.Valor || 0, data: r.DataDespesa || '',
   }));
-  const historico = itens.map(r => ({
-    Id: r.Id, Fornecedor: r.Fornecedor || '', CentroCusto: r.CentroCusto || '', NumMedicao: r.NumMedicao || '',
-    Valor: r.Valor || 0, Status: r.Status || '', Data: r.DataDespesa || '', ComprovanteUrl: r.ComprovanteUrl || '', ComprovanteNome: r.ComprovanteNome || '',
-  }));
+  const historico = _consolHistoricoCompleto(itens, 'DataDespesa');
+  const frenteIds = Array.from(new Set(itens.flatMap(r => Array.isArray(r.FrenteIds) ? r.FrenteIds : []).map(String)));
 
-  const dados = {
+  const dados = Object.assign(_consolCamposComuns(itens), {
     Title: itens.length + ' lançamentos consolidados · ' + fornecedorTxt + ' · ' + (dataMaisRecente ? new Date(dataMaisRecente+'T00:00:00').toLocaleDateString('pt-BR') : ''),
     DataDespesa: dataMaisRecente, Valor: Math.round(soma*100)/100,
     Empresa: itens[0].Empresa, CentroCusto: ccsUnicos.join(' + '), NumMedicao: '',
-    Fornecedor: fornecedorTxt, Municipio: municipiosUnicos.size === 1 ? itens[0].Municipio : '',
-    NumeroNF: '', Observacoes: 'Consolidação de ' + itens.length + ' lançamentos: ' + fornecedoresUnicos.join(', '),
+    Fornecedor: fornecedorTxt, Municipio: _consolUnicos(itens.map(r => r.Municipio)),
+    NumeroNF: _consolUnicos(itens.map(r => r.NumeroNF)), Observacoes: _consolDescricao(itens, _cfgPc),
+    Veiculo: _consolUnicos(rateio.map(d => d.veiculo)),
+    Frente: _consolUnicos(itens.map(r => r.Frente)), FrenteIds: frenteIds,
     Categoria: categoriasUnicas.size === 1 ? itens[0].Categoria : '', Subcategoria: subcategoriasUnicas.size === 1 ? itens[0].Subcategoria : '',
     NaturezaEconomica: subcategoriasUnicas.size === 1 ? rdNaturezaDeSubcategoria(itens[0].Subcategoria) : '',
     FormaPagamento: formasPgtoUnicas.size === 1 ? itens[0].FormaPagamento : '',
@@ -7117,7 +7234,7 @@ async function pcConfirmarConsolidar() {
     Responsavel: window._currentUser?window._currentUser.name:'', EnviadoPor: window._currentUser?window._currentUser.name:'Desconhecido',
     LancadoPor: window._currentUser?window._currentUser.name:'', DataLancamento: new Date().toISOString(),
     Status: statusFinal, DivisaoCC: rateio, ComprovantesOrigem: comprovantesOrigem, HistoricoConsolidacaoPrestacao: historico,
-  };
+  });
   const novo = await dbInserir('PrestacaoContas', dados);
   if (!novo || !novo.Id) { showToast('❌ Erro ao consolidar.'); return; }
   for (const r of itens) await dbRemover('PrestacaoContas', r.Id).catch(()=>{});
@@ -7843,7 +7960,7 @@ async function pcAbrirVisualizar(id) {
       ${linha('Município', i.Municipio||'—')}
       ${((i.DivisaoCC && i.DivisaoCC.length) && !((i.Status === 'Ag. Financeiro' || i.Status === 'Ag. Aprovação Gestor') && isGestor))
         ? `<div style="font-size:.76rem;font-weight:700;margin:8px 0 2px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em">Rateio por Centro de Custo (${i.DivisaoCC.length})</div>` + i.DivisaoCC.map(d => linha(
-            (d.cc || 'Centro de Custo não informado') + (d.medicao ? ' · Medição ' + d.medicao : ''),
+            (d.cc || 'Centro de Custo não informado') + (d.medicao ? ' · Medição ' + d.medicao : '') + _consolDetalheLinhaHtml(d),
             'R$ ' + (d.valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})
           )).join('')
         : linha('Centro de Custo', i.CentroCusto||'—')}
@@ -7865,7 +7982,7 @@ async function pcAbrirVisualizar(id) {
         ? `<div style="margin-top:8px"><div style="font-size:.78rem;font-weight:700;margin-bottom:4px">📎 Comprovantes (${i.ComprovantesOrigem.length})</div>${i.ComprovantesOrigem.map(c => `<div style="font-size:.76rem;margin-bottom:2px"><a href="${c.url}" target="_blank" style="color:var(--blue)">📎 ${c.fornecedor||'comprovante'}${c.data?(' — '+fmtData(c.data)):''} — R$ ${(c.valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</a></div>`).join('')}</div>`
         : (i.ComprovanteUrl ? `<div style="margin-top:8px"><a href="${i.ComprovanteUrl}" target="_blank" style="color:var(--blue);font-size:.8rem">📎 Ver comprovante</a></div>` : '')}
       ${(i.HistoricoConsolidacaoPrestacao && i.HistoricoConsolidacaoPrestacao.length)
-        ? `<div style="margin-top:10px;padding:10px;background:var(--surface2);border-radius:8px"><div style="font-size:.76rem;font-weight:700;margin-bottom:6px">🧩 Consolidado de ${i.HistoricoConsolidacaoPrestacao.length} lançamentos</div>${i.HistoricoConsolidacaoPrestacao.map(h => `<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:2px">${h.Fornecedor||'—'} — R$ ${(h.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}${h.NumMedicao?(' · Medição '+h.NumMedicao):''}</div>`).join('')}</div>`
+        ? `<div style="margin-top:10px;padding:10px;background:var(--surface2);border-radius:8px"><div style="font-size:.76rem;font-weight:700;margin-bottom:6px">🧩 Consolidado de ${i.HistoricoConsolidacaoPrestacao.length} lançamentos</div>${i.HistoricoConsolidacaoPrestacao.map(h => `<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:2px">${h.Fornecedor||'—'}${h.Observacoes && h.Observacoes !== h.Fornecedor ? ' · ' + h.Observacoes : ''}${h.Veiculo ? ' · 🚗 ' + h.Veiculo : ''} — R$ ${(h.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}${h.NumMedicao?(' · Medição '+h.NumMedicao):''}</div>`).join('')}${(currentProfile === 'diretoria' && i.HistoricoConsolidacaoPrestacao.every(h => h && h._completo)) ? `<button class="btn-secondary" style="margin-top:8px;font-size:.74rem;padding:5px 10px" onclick="finDesfazerConsolidacao('PrestacaoContas', ${i.Id})">↩️ Desfazer consolidação</button>` : ''}</div>`
         : ''}
       ${acoesHtml}
     </div>`;
@@ -9788,7 +9905,7 @@ async function pagDivccAtualizarMedicaoPorCC(cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const doCC = medicoes.sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao || ''} (${m.Status || ''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
     if (hint) hint.textContent = abertas.length
       ? `Medições em aberto: ${abertas.map(m => m.NumMedicao).join(', ')}.`
@@ -9977,7 +10094,7 @@ async function pagAtualizarMedicaoPorCC(cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const doCC = medicoes.sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao || ''} (${m.Status || ''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
     if (hint) hint.textContent = abertas.length
       ? `Medições em aberto: ${abertas.map(m => m.NumMedicao).join(', ')}.`
@@ -10059,7 +10176,7 @@ async function aprovDivccAtualizarMedicaoPorCC(pfx, cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const doCC = medicoes.sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao || ''} (${m.Status || ''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
     if (hint) hint.textContent = abertas.length
       ? `Medições em aberto: ${abertas.map(m => m.NumMedicao).join(', ')}.`
@@ -10163,7 +10280,7 @@ async function aprovDivccAtualizarMedicaoPorCCRow(pfx, i, cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const doCC = medicoes.sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao || ''} (${m.Status || ''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
     if (hint) {
       hint.textContent = abertas.length
@@ -10785,7 +10902,7 @@ async function rfeAtualizarMedicaoPorCC(cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch(e) { medicoes = []; }
   const doCC = medicoes.sort((a,b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, {numeric:true}));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao||''} (${m.Status||''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída','Cancelada','Faturada'].includes(m.Status));
     if (hint) hint.textContent = abertas.length ? `Medições em aberto: ${abertas.map(m=>m.NumMedicao).join(', ')}.` : `Todas as ${doCC.length} medições deste contrato já estão faturadas/concluídas.`;
         if (hint) { hint.dataset.ccId = ccId; hint.dataset.textoBase = hint.innerHTML; }
@@ -11485,7 +11602,7 @@ async function pagAtualizarMedicaoParcela(i, cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const doCC = medicoes.sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
   if (doCC.length) {
-    dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao||''} (${m.Status||''})</option>`).join('');
+    dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     if (hint) {
       const abertas = doCC.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
       hint.textContent = abertas.length
@@ -14694,7 +14811,7 @@ async function trfAtualizarMedicaoPorCC(pfx, cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const doCC = medicoes.sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao || ''} (${m.Status || ''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
     if (hint) {
       hint.textContent = abertas.length
@@ -16347,7 +16464,7 @@ async function rcAtualizarMedicaoPorCC(cc) {
   const doCC = medicoes
     .sort((a,b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, {numeric:true}));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao||''} (${m.Status||''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída','Cancelada','Faturada'].includes(m.Status));
     // Chips clicáveis das medições aguardando (em vez de só texto pequeno) —
     // pedido em 31/08/2026: precisava aparecer com destaque quais medições
@@ -16357,7 +16474,7 @@ async function rcAtualizarMedicaoPorCC(cc) {
         ? `<div style="margin-top:2px">
              <div style="color:var(--amber, #b8860b);font-weight:600;margin-bottom:4px">📐 Medições aguardando recebimento neste contrato:</div>
              <div style="display:flex;gap:6px;flex-wrap:wrap">
-               ${abertas.map(m => `<span onclick="rcEscolherMedicao('${String(m.NumMedicao).replace(/'/g,"\\'")}')" title="${(m.Descricao||'').replace(/"/g,'&quot;')} — ${m.Status||''}"
+               ${abertas.map(m => `<span onclick="rcEscolherMedicao('${String(m.NumMedicao).replace(/'/g,"\\'")}')" title="${((m.Descricao||'') + (bmObsDoRegistro(m) ? ' · Obs: ' + bmObsDoRegistro(m) : '')).replace(/"/g,'&quot;')} — ${m.Status||''}"
                  style="cursor:pointer;padding:3px 9px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);font-size:.7rem;font-weight:600">
                  Nº ${m.NumMedicao} · R$ ${(m.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}
                </span>`).join('')}
@@ -17151,7 +17268,7 @@ async function carregarReceitas() {
     const statusColor = (s) => s==='Recebido'?'green':(s==='Em atraso'||s==='Cancelado')?'red':(s==='Vence hoje'||s==='Vence em breve')?'amber':'amber';
     const avisoCorte = totalFiltradoQtd > 300 ? ` (exibindo os 300 mais recentes — a soma abaixo considera os ${totalFiltradoQtd} lançamentos do filtro)` : '';
     const htmlToolbarSelecaoRc = '<div id="rc_bulk_toolbar" style="display:none;align-items:center;gap:10px;background:#fff3e0;border:1px solid #ffb74d;border-radius:8px;padding:6px 12px;margin-bottom:8px"></div>';
-    el.innerHTML = htmlToolbarSelecaoRc + '<div style="overflow-x:auto"><table class="data-table data-table-compact"><thead><tr><th style="width:26px"><input type="checkbox" id="rc_sel_all" onchange="rcToggleSelecionarTodos(this.checked)" title="Selecionar todos"></th><th>Emissão</th><th>Categoria</th><th>Cliente</th><th>CC</th><th>Previsão</th><th>Recebimento</th><th>Valor Total</th><th>Valor Líquido</th><th>Status</th><th>Comprovante</th><th></th></tr></thead><tbody>' +
+    el.innerHTML = htmlToolbarSelecaoRc + '<div style="overflow-x:auto"><table class="data-table data-table-compact"><thead><tr><th style="width:26px"><input type="checkbox" id="rc_sel_all" onchange="rcToggleSelecionarTodos(this.checked)" title="Selecionar todos"></th><th>Emissão</th><th>Categoria</th><th class="fin-col-larga">Cliente</th><th class="fin-col-larga">Centro de custo</th><th>Previsão</th><th>Recebimento</th><th>Valor Total</th><th>Valor Líquido</th><th>Status</th><th>Comprovante</th><th style="text-align:right">Ações</th></tr></thead><tbody>' +
       items.map(i => {
         const valorLiquido = (i.ValorLiquido != null && i.ValorLiquido !== '') ? i.ValorLiquido : Math.max((i.Valor||0) - (i.ISSValorRetido||0) - (i.OutrasRetencoesValor||0), 0);
         const temRetencao = (i.ISSValorRetido||0) > 0 || (i.OutrasRetencoesValor||0) > 0;
@@ -17159,15 +17276,15 @@ async function carregarReceitas() {
           <td><input type="checkbox" class="rc-sel-check" data-id="${i.Id}" onchange="rcToggleSelecao(${i.Id}, this.checked)"></td>
           <td>${i.DataEmissao ? new Date(i.DataEmissao+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
           <td>${i.Categoria||'—'}${i.Subcategoria?`<div style="font-size:.62rem;color:var(--text-muted)">${i.Subcategoria}</div>`:''}${tipoMovimentacaoBadge(i.TipoMovimentacao || rcTipoMovimentacao(i.Categoria, i.Subcategoria))}</td>
-          <td><strong>${i.Cliente||'—'}</strong>${i.Descricao?`<div style="font-size:.62rem;color:var(--text-muted)">${i.Descricao}</div>`:''}${i.NumeroNF?`<div style="font-size:.62rem;color:var(--blue)">🧾 NF ${i.NumeroNF}</div>`:''}</td>
-          <td style="color:var(--text-muted)">${i.CentroCusto||'—'}${i.NumMedicao?`<div style="font-size:.6rem;color:var(--blue)">📋 BM ${i.NumMedicao}${finBmHint(_bmMapaRc, i.CentroCusto, i.NumMedicao)}</div>`:''}</td>
+          <td class="fin-col-larga"><strong>${i.Cliente||'—'}</strong>${i.Descricao?`<div style="font-size:.62rem;color:var(--text-muted)">${i.Descricao}</div>`:''}${i.NumeroNF?`<div style="font-size:.62rem;color:var(--blue)">🧾 NF ${i.NumeroNF}</div>`:''}</td>
+          <td class="fin-col-larga" style="color:var(--text-muted)">${i.CentroCusto||'—'}${i.NumMedicao?`<div style="font-size:.6rem;color:var(--blue)">📋 BM ${i.NumMedicao}${finBmHint(_bmMapaRc, i.CentroCusto, i.NumMedicao)}</div>`:''}</td>
           <td>${i.DataPrevista ? new Date(i.DataPrevista+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
           <td>${i.DataRecebimento ? new Date(i.DataRecebimento+'T00:00:00').toLocaleDateString('pt-BR') : '—'}${i.LoteRecebimentoId?' <span title="Recebido em lote de recebimento" style="font-size:.65rem">📦</span>':''}${(i.Banco && String(i.Banco).trim()) ? `<div style="font-size:.66rem;color:var(--text-muted);margin-top:2px" title="Banco/conta onde entrou o recebimento">🏦 ${i.Banco}</div>` : ''}</td>
           <td style="white-space:nowrap"><strong>R$ ${(i.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></td>
           <td style="white-space:nowrap">R$ ${valorLiquido.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}${temRetencao?'<div style="font-size:.6rem;color:var(--text-muted)">c/ retenção</div>':''}</td>
           <td><span class="status-pill ${statusColor(i.Status)}">${rcStatusLabel(i.Status)||'—'}</span>${i.Conciliado==='Sim'?' <span title="Conciliado com o extrato bancário">🏦</span>':''}</td>
           <td>${i.ComprovanteUrl?`<a href="${i.ComprovanteUrl}" target="_blank" style="color:var(--blue)">📎 Ver</a>`:'— Não'}</td>
-          <td style="white-space:nowrap">${finBadgeIdSync('Receitas', i)} ${finBadgeConferencia('Receitas', i)} <button class="btn-secondary" style="padding:3px 8px;font-size:.68rem" onclick="rcVisualizarReceita(${i.Id})">👁️ Visualizar</button> <button class="btn-secondary" style="padding:3px 8px;font-size:.68rem" onclick="rcAbrirEdicaoReceita(${i.Id})">✏️ Editar</button> <button class="btn-secondary" style="padding:3px 8px;font-size:.68rem;color:var(--red)" onclick="rcExcluirReceita(${i.Id})">🗑️</button></td>
+          <td class="fin-acoes-cell">${finCelulaAcoes('Receitas', i, rcPodeReceberEmLote(i) ? `<button class="btn-primary fin-btn-baixa" onclick="rcAbrirLoteRecebimento(${i.Id})" title="Registrar o recebimento desta receita">💰 Registrar recebimento</button>` : '')}</td>
         </tr>`;
       }).join('')
       // Linha de total ao final da lista filtrada (pedido 04/10/2026, mesmo
@@ -17251,10 +17368,25 @@ function rcAtualizarToolbarSelecao() {
    efeito colateral do salvamento individual (rcSalvarEdicaoReceita): gera
    provisão de imposto por item que tiver Número de NF e ainda não estava
    Recebido. -- */
-function rcAbrirLoteRecebimento() {
-  const existente = document.getElementById('rc-lote-modal'); if (existente) existente.remove();
+/* Recebimento individual (pedido Tiago 17/12/2026: "coloque o botão de
+   registrar recebimento") — usa o MESMO modal e a MESMA gravação do lote
+   (status, data, banco e provisão de imposto), só que para 1 receita, sem
+   marcar LoteRecebimentoId e sem mexer na seleção de checkboxes da lista. */
+function _rcItensAlvoRecebimento() {
+  const avulso = window._rcAvulsoId;
+  if (avulso) return (window._rcFiltradas || []).filter(i => i.Id === avulso);
   const ids = Array.from(window._rcSelecionados || []);
-  const itens = (window._rcFiltradas || []).filter(i => ids.includes(i.Id));
+  return (window._rcFiltradas || []).filter(i => ids.includes(i.Id));
+}
+function rcFecharLoteModal() {
+  const m = document.getElementById('rc-lote-modal'); if (m) m.remove();
+  window._rcAvulsoId = null;
+}
+function rcAbrirLoteRecebimento(avulsoId) {
+  const existente = document.getElementById('rc-lote-modal'); if (existente) existente.remove();
+  window._rcAvulsoId = (typeof avulsoId === 'number') ? avulsoId : null;
+  const itens = _rcItensAlvoRecebimento();
+  const avulso = !!window._rcAvulsoId;
   if (!itens.length) { showToast('⚠️ Selecione ao menos 1 receita.'); return; }
   if (itens.some(i => !rcPodeReceberEmLote(i))) { showToast('⚠️ Receitas já recebidas ou canceladas não entram no lote.'); return; }
   const empresas = new Set(itens.map(i => normalizarEmpresa(i.Empresa) || i.Empresa || ''));
@@ -17271,20 +17403,21 @@ function rcAbrirLoteRecebimento() {
   modal.innerHTML = `
     <div style="background:var(--surface);border-radius:14px;padding:20px;max-width:560px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 24px 60px rgba(0,0,0,.4)">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-        <div style="font-weight:800;font-size:1rem">📦 Registrar recebimento em lote (${itens.length} receita${itens.length!==1?'s':''})</div>
-        <div style="cursor:pointer;font-size:1.1rem;color:var(--text-muted)" onclick="document.getElementById('rc-lote-modal').remove()">✕</div>
+        <div style="font-weight:800;font-size:1rem">${avulso ? '💰 Registrar recebimento' : `📦 Registrar recebimento em lote (${itens.length} receita${itens.length!==1?'s':''})`}</div>
+        <div style="cursor:pointer;font-size:1.1rem;color:var(--text-muted)" onclick="rcFecharLoteModal()">✕</div>
       </div>
-      <div style="font-size:.78rem;color:var(--text-muted);margin-bottom:12px">As ${itens.length} receitas abaixo são marcadas como <strong>Recebidas</strong> com o MESMO banco e data informados aqui — cada uma continua um lançamento separado, com seu próprio Centro de Custo, Medição e valor (nada é fundido).</div>
+      <div style="font-size:.78rem;color:var(--text-muted);margin-bottom:12px">${avulso ? 'A receita abaixo será marcada como <strong>Recebida</strong> com o banco e a data informados aqui.' : `As ${itens.length} receitas abaixo são marcadas como <strong>Recebidas</strong> com o MESMO banco e data informados aqui — cada uma continua um lançamento separado, com seu próprio Centro de Custo, Medição e valor (nada é fundido).`}</div>
       <div style="margin-bottom:14px">
         ${itens.map(i => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:.8rem">
           <span>${i.Cliente||'—'} <span style="color:var(--text-muted)">· ${i.CentroCusto||'—'}${i.NumMedicao?(' · BM '+i.NumMedicao):''}</span></span>
           <span style="font-weight:700;white-space:nowrap">${fmtMoeda(i.Valor)}</span>
         </div>`).join('')}
       </div>
-      <div style="font-size:.76rem;font-weight:700;margin-bottom:10px">Total do lote: ${fmtMoeda(soma)}</div>
+      <div style="font-size:.76rem;font-weight:700;margin-bottom:10px">${avulso ? 'Valor' : 'Total do lote'}: ${fmtMoeda(soma)}</div>
       <div class="form-group" style="margin-bottom:12px">
         <label style="font-size:.78rem;font-weight:600">Banco / Conta de recebimento</label>
-        <input id="rc_lote_banco" type="text" placeholder="Ex: Itaú" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
+        <input id="rc_lote_banco" type="text" list="rc_lote_banco_dl" placeholder="Ex: Sicoob 5024" value="${avulso && itens[0].Banco ? String(itens[0].Banco).replace(/"/g,'&quot;') : ''}" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
+        <datalist id="rc_lote_banco_dl">${(typeof bancosDaEmpresa === 'function' ? bancosDaEmpresa(itens[0].Empresa) : []).map(b => `<option value="${b}">`).join('')}</datalist>
       </div>
       <div class="form-group" style="margin-bottom:14px">
         <label style="font-size:.78rem;font-weight:600">Data do recebimento</label>
@@ -17292,15 +17425,15 @@ function rcAbrirLoteRecebimento() {
       </div>
       ${comNF.length ? `<div style="font-size:.76rem;color:#0c5460;background:#d1ecf1;border-radius:8px;padding:8px 10px;margin-bottom:14px">ℹ️ ${comNF.length} receita${comNF.length!==1?'s têm':' tem'} Número de NF — a provisão de imposto é gerada normalmente pra cada uma.</div>` : ''}
       <div style="display:flex;gap:10px">
-        <button class="btn-secondary" style="flex:1" onclick="document.getElementById('rc-lote-modal').remove()">Cancelar</button>
-        <button class="btn-primary" style="flex:1;background:var(--blue)" onclick="rcConfirmarLoteRecebimento()">📦 Confirmar Recebimento</button>
+        <button class="btn-secondary" style="flex:1" onclick="rcFecharLoteModal()">Cancelar</button>
+        <button class="btn-primary" style="flex:1;background:var(--blue)" onclick="rcConfirmarLoteRecebimento()">${avulso ? '💰' : '📦'} Confirmar Recebimento</button>
       </div>
     </div>`;
   document.body.appendChild(modal);
 }
 async function rcConfirmarLoteRecebimento() {
-  const ids = Array.from(window._rcSelecionados || []);
-  const itens = (window._rcFiltradas || []).filter(i => ids.includes(i.Id));
+  const avulso = !!window._rcAvulsoId;
+  const itens = _rcItensAlvoRecebimento();
   if (!itens.length) { showToast('⚠️ Selecione ao menos 1 receita.'); return; }
   const banco = (document.getElementById('rc_lote_banco')||{}).value.trim();
   const data = (document.getElementById('rc_lote_data')||{}).value;
@@ -17312,7 +17445,9 @@ async function rcConfirmarLoteRecebimento() {
   const loteId = 'lote_' + Date.now();
   let okCount = 0, falhas = 0;
   for (const i of itens) {
-    const campos = { Status: 'Recebido', DataRecebimento: data, Banco: banco, LoteRecebimentoId: loteId };
+    const campos = avulso
+      ? { Status: 'Recebido', DataRecebimento: data, Banco: (typeof rdNormalizarBanco === 'function' ? rdNormalizarBanco(banco, i.Empresa) : banco) }
+      : { Status: 'Recebido', DataRecebimento: data, Banco: banco, LoteRecebimentoId: loteId };
     const ok = await dbAtualizar('Receitas', i.Id, campos);
     if (ok) {
       okCount++;
@@ -17324,9 +17459,9 @@ async function rcConfirmarLoteRecebimento() {
       }
     } else falhas++;
   }
-  window._rcSelecionados = new Set();
-  const m = document.getElementById('rc-lote-modal'); if (m) m.remove();
-  showToast(falhas ? `📦 ${okCount} recebida(s), ${falhas} falharam.` : `✅ ${okCount} receita(s) marcada(s) como recebida(s) em lote!`);
+  if (!avulso) window._rcSelecionados = new Set();
+  rcFecharLoteModal();
+  showToast(falhas ? `📦 ${okCount} recebida(s), ${falhas} falharam.` : (avulso ? '✅ Recebimento registrado!' : `✅ ${okCount} receita(s) marcada(s) como recebida(s) em lote!`));
   carregarReceitas();
 }
 
@@ -17358,7 +17493,7 @@ async function rcVisualizarReceita(id) {
   const ccBloco = (ccTxt, divisaoCC, numMedicao, rotulo) => {
     if (divisaoCC && divisaoCC.length) {
       return divisaoCC.map((d,idx) => linha(
-        rotulo + ' ' + (idx+1)+'/'+divisaoCC.length + (d.medicao?' · Medição '+d.medicao:''),
+        rotulo + ' ' + (idx+1)+'/'+divisaoCC.length + (d.cc ? ' · ' + d.cc : '') + (d.medicao?' · Medição '+d.medicao:'') + _consolDetalheLinhaHtml(d),
         'R$ '+(d.valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})
       )).join('');
     }
@@ -18212,14 +18347,14 @@ async function rceAtualizarMedicaoPorCC(cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch(e) { medicoes = []; }
   const doCC = medicoes.sort((a,b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, {numeric:true}));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao||''} (${m.Status||''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída','Cancelada','Faturada'].includes(m.Status));
     if (hint) {
       hint.innerHTML = abertas.length
         ? `<div style="margin-top:2px">
              <div style="color:var(--amber, #b8860b);font-weight:600;margin-bottom:4px">📐 Medições aguardando recebimento neste contrato:</div>
              <div style="display:flex;gap:6px;flex-wrap:wrap">
-               ${abertas.map(m => `<span onclick="rceEscolherMedicao('${String(m.NumMedicao).replace(/'/g,"\\'")}')" title="${(m.Descricao||'').replace(/"/g,'&quot;')} — ${m.Status||''}"
+               ${abertas.map(m => `<span onclick="rceEscolherMedicao('${String(m.NumMedicao).replace(/'/g,"\\'")}')" title="${((m.Descricao||'') + (bmObsDoRegistro(m) ? ' · Obs: ' + bmObsDoRegistro(m) : '')).replace(/"/g,'&quot;')} — ${m.Status||''}"
                  style="cursor:pointer;padding:3px 9px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);font-size:.7rem;font-weight:600">
                  Nº ${m.NumMedicao} · R$ ${(m.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}
                </span>`).join('')}
@@ -20178,7 +20313,7 @@ async function rdAtualizarMedicaoPorCC(cc) {
   const doCC = medicoes
     .sort((a,b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, {numeric:true}));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao||''} (${m.Status||''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída','Cancelada','Faturada'].includes(m.Status));
     if (hint) hint.textContent = abertas.length
       ? `Medições em aberto: ${abertas.map(m=>m.NumMedicao).join(', ')} · selecione o número correspondente.`
@@ -20393,7 +20528,7 @@ function rdDivccQtdMudou() {
   for (let i = 0; i < qtd; i++) {
     const prev = anteriores[i] || {};
     const valor = total ? valorParcela : (prev.valor || 0);
-    itens.push({ cc: prev.cc || '', medicao: prev.medicao || '', valor, veiculo: prev.veiculo || '' });
+    itens.push(Object.assign({}, prev, { cc: prev.cc || '', medicao: prev.medicao || '', valor, veiculo: prev.veiculo || '' }));
     soma += valor;
   }
   if (total && itens.length) {
@@ -20451,7 +20586,7 @@ async function rdDivccAtualizarMedicaoPorCCRow(i, cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const doCC = medicoes.sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao || ''} (${m.Status || ''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
     if (hint) hint.textContent = abertas.length
       ? `Medições em aberto: ${abertas.map(m => m.NumMedicao).join(', ')}.`
@@ -20637,7 +20772,7 @@ async function rdAtualizarMedicaoParcela(i, cc) {
   const doCC = medicoes
     .sort((a,b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, {numeric:true}));
   if (doCC.length) {
-    dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao||''} (${m.Status||''})</option>`).join('');
+    dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     return;
   }
   // Fallback: contrato ainda sem medições formais cadastradas — usa o
@@ -21034,8 +21169,8 @@ function _rdLinhaContaPagar(i, statusColor) {
     <td><input type="checkbox" disabled title="Conta a pagar — gerencie em Contas a Pagar"></td>
     <td style="font-size:.78rem">${fmtD(i.DataLancamento)}</td>
     <td style="font-size:.76rem">${i.Categoria || '—'}${i.Subcategoria ? `<div style="font-size:.66rem;color:var(--text-muted)">${i.Subcategoria}</div>` : ''}</td>
-    <td style="font-size:.78rem"><strong>${i.Fornecedor || '—'}</strong><div><span class="status-pill blue" style="font-size:.6rem;padding:1px 6px">📋 Contas a Pagar</span></div>${i.Descricao ? `<div style="font-size:.68rem;color:var(--text-muted)">${i.Descricao}</div>` : ''}</td>
-    <td style="font-size:.72rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px" title="${(i.CentroCusto || '').replace(/"/g, '&quot;')}">${i.CentroCusto || '—'}</td>
+    <td class="fin-col-larga" style="font-size:.78rem"><strong>${i.Fornecedor || '—'}</strong><div><span class="status-pill blue" style="font-size:.6rem;padding:1px 6px">📋 Contas a Pagar</span></div>${i.Descricao ? `<div style="font-size:.68rem;color:var(--text-muted)">${i.Descricao}</div>` : ''}</td>
+    <td class="fin-col-larga" style="font-size:.72rem;color:var(--text-muted)" title="${(i.CentroCusto || '').replace(/"/g, '&quot;')}">${i.CentroCusto || '—'}</td>
     <td style="font-size:.75rem">${normalizarEmpresa(i.Empresa) || '—'}</td>
     <td style="font-size:.72rem">${(i.FormaPagamento || '—') + parc}</td>
     <td style="font-size:.8rem">${fmtD(i.Vencimento)}</td>
@@ -21043,7 +21178,7 @@ function _rdLinhaContaPagar(i, statusColor) {
     <td><strong>R$ ${(i.Valor || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></td>
     <td><span class="status-pill ${statusColor(i.Status)}">${finStatusLabel(i.Status) || '—'}</span>${aguardando}</td>
     <td style="font-size:.72rem">${i.ComprovanteUrl ? `<a href="${i.ComprovanteUrl}" target="_blank" style="color:var(--blue)">📎 Ver</a>` : '— Não'}</td>
-    <td style="white-space:nowrap"><button class="btn-secondary" style="padding:2px 6px;font-size:.65rem" onclick="pagAbrirVisualizar(${i.Id})">📋 Abrir em Contas a Pagar</button></td>
+    <td class="fin-acoes-cell"><button class="btn-secondary" style="padding:3px 8px;font-size:.66rem" onclick="pagAbrirVisualizar(${i.Id})">📋 Abrir em Contas a Pagar</button></td>
   </tr>`;
 }
 
@@ -21331,7 +21466,7 @@ async function carregarDespesas() {
     const avisoBusca = fBusca ? '<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:8px">🔍 Buscando em Em Aberto + Histórico de Pagos ao mesmo tempo.</div>' : '';
     const avisoCorte = totalFiltradoQtd > 300 ? ` (exibindo os 300 mais recentes — a soma abaixo considera os ${totalFiltradoQtd} lançamentos do filtro)` : '';
     const htmlToolbarSelecao = '<div id="rd_bulk_toolbar" style="display:none;align-items:center;gap:10px;background:#fff3e0;border:1px solid #ffb74d;border-radius:8px;padding:6px 12px;margin-bottom:8px"></div>';
-    el.innerHTML = htmlValorExatoExtras + avisoBusca + htmlToolbarSelecao + '<div style="overflow-x:auto"><table class="data-table data-table-compact"><thead><tr><th style="width:26px"><input type="checkbox" id="rd_sel_all" onchange="rdToggleSelecionarTodos(this.checked)" title="Selecionar todos"></th><th>Data</th><th>Categoria</th><th>Descrição</th><th>CC</th><th>Empresa</th><th>Pagamento</th><th>Vencimento</th><th>Data Pagto</th><th>Valor</th><th>Status</th><th>Comprovante</th><th></th></tr></thead><tbody>' +
+    el.innerHTML = htmlValorExatoExtras + avisoBusca + htmlToolbarSelecao + '<div style="overflow-x:auto"><table class="data-table data-table-compact"><thead><tr><th style="width:26px"><input type="checkbox" id="rd_sel_all" onchange="rdToggleSelecionarTodos(this.checked)" title="Selecionar todos"></th><th>Data</th><th>Categoria</th><th class="fin-col-larga">Descrição</th><th class="fin-col-larga">Centro de custo</th><th>Empresa</th><th>Pagamento</th><th>Vencimento</th><th>Data Pagto</th><th>Valor</th><th>Status</th><th>Comprovante</th><th style="text-align:right">Ações</th></tr></thead><tbody>' +
       items.map(i => {
         if (i._origemCP) return _rdLinhaContaPagar(i, statusColor);
         const desc = rdDescricaoModalidade(i);
@@ -21345,16 +21480,16 @@ async function carregarDespesas() {
           <td><input type="checkbox" class="rd-sel-check" data-id="${i.Id}" onchange="rdToggleSelecao(${i.Id}, this.checked)"></td>
           <td style="font-size:.78rem">${i.DataLancamento ? new Date(i.DataLancamento+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
           <td style="font-size:.76rem">${i.Categoria||'—'}${i.Subcategoria?`<div style="font-size:.66rem;color:var(--text-muted)">${i.Subcategoria}</div>`:''}${tipoMovimentacaoBadge(i.TipoMovimentacao || rdTipoMovimentacao(i.Categoria, i.Subcategoria))}</td>
-          <td style="font-size:.78rem"><strong>${desc}</strong>${ehLancadorExtra(i.LancadoPor)?`<div style="font-size:.65rem;color:var(--amber);font-weight:700">🎓 ${i.LancadoPor}</div>`:''}${i.Beneficiario?`<div style="font-size:.68rem;color:var(--text-muted)">Benef.: ${i.Beneficiario}</div>`:''}${i.Veiculo?`<div style="font-size:.68rem;color:var(--text-muted)">🚗 ${i.Veiculo}</div>`:''}${i.DiariaVeiculoDesc?`<div style="font-size:.68rem;color:var(--text-muted)">🚗 ${i.DiariaVeiculoDesc} (${rdNumeroParaMoeda(i.DiariaVeiculoValor||0)})</div>`:''}</td>
-          <td style="font-size:.72rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px" title="${(i.CentroCusto||'').replace(/"/g,'&quot;')}">${i.CentroCusto||'—'}${(i.DivisaoCC&&i.DivisaoCC.length) ? ` <span style="color:var(--blue)" title="Dividido entre ${i.DivisaoCC.length} contratos — editar para ver/ajustar">🧩${i.DivisaoCC.length}</span>` : ''}${(!i.DivisaoCC||!i.DivisaoCC.length) && i.NumMedicao ? `<div style="font-size:.64rem;color:var(--text-muted)">Medição ${i.NumMedicao}${finBmHint(_bmMapaRd, i.CentroCusto, i.NumMedicao)}</div>` : ''}</td>
+          <td class="fin-col-larga" style="font-size:.78rem"><strong>${desc}</strong>${ehLancadorExtra(i.LancadoPor)?`<div style="font-size:.65rem;color:var(--amber);font-weight:700">🎓 ${i.LancadoPor}</div>`:''}${i.Beneficiario?`<div style="font-size:.68rem;color:var(--text-muted)">Benef.: ${i.Beneficiario}</div>`:''}${i.Veiculo?`<div style="font-size:.68rem;color:var(--text-muted)">🚗 ${i.Veiculo}</div>`:''}${i.DiariaVeiculoDesc?`<div style="font-size:.68rem;color:var(--text-muted)">🚗 ${i.DiariaVeiculoDesc} (${rdNumeroParaMoeda(i.DiariaVeiculoValor||0)})</div>`:''}</td>
+          <td class="fin-col-larga" style="font-size:.72rem;color:var(--text-muted)" title="${(i.CentroCusto||'').replace(/"/g,'&quot;')}">${i.CentroCusto||'—'}${(i.DivisaoCC&&i.DivisaoCC.length) ? ` <span style="color:var(--blue)" title="Dividido entre ${i.DivisaoCC.length} contratos — editar para ver/ajustar">🧩${i.DivisaoCC.length}</span>` : ''}${(!i.DivisaoCC||!i.DivisaoCC.length) && i.NumMedicao ? `<div style="font-size:.64rem;color:var(--text-muted)">Medição ${i.NumMedicao}${finBmHint(_bmMapaRd, i.CentroCusto, i.NumMedicao)}</div>` : ''}</td>
           <td style="font-size:.75rem">${normalizarEmpresa(i.Empresa)||'—'}</td>
           <td style="font-size:.72rem">${pgtoCel}${bancoCel}</td>
           <td style="font-size:.8rem">${i.Vencimento ? new Date(i.Vencimento+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
           <td style="font-size:.8rem;color:${i.DataPagamento?'var(--green-mid)':'var(--text-muted)'}">${i.DataPagamento ? new Date(i.DataPagamento+'T00:00:00').toLocaleDateString('pt-BR') : '—'}</td>
-          <td><strong>R$ ${(i.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></td>
+          <td style="white-space:nowrap"><strong>R$ ${(i.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></td>
           <td><span class="status-pill ${statusColor(i.Status)}">${finStatusLabel(i.Status)||'—'}</span>${i.Conciliado==='Sim'?' <span title="Conciliado com o extrato bancário" style="font-size:.72rem">🏦</span>':''}</td>
           <td style="font-size:.72rem">${i.ComprovanteUrl?`<a href="${i.ComprovanteUrl}" target="_blank" style="color:var(--blue)">📎 Ver</a>`:'— Não'}</td>
-          <td style="white-space:nowrap">${finBadgeIdSync('Despesas', i)} ${finBadgeConferencia('Despesas', i)} <button class="btn-secondary" style="padding:2px 6px;font-size:.65rem" onclick="rdVisualizarDespesa(${i.Id})">👁️ Visualizar</button> <button class="btn-secondary" style="padding:2px 6px;font-size:.65rem" onclick="rdAbrirEdicaoDespesa(${i.Id})">✏️ Editar</button> <button class="btn-secondary" style="padding:2px 6px;font-size:.65rem;color:var(--red)" onclick="rdExcluirDespesa(${i.Id})">🗑️</button></td>
+          <td class="fin-acoes-cell">${finCelulaAcoes('Despesas', i, rdPodeRegistrarPagamento(i) ? `<button class="btn-primary fin-btn-baixa" onclick="rdAbrirRegistrarPagamento(${i.Id})" title="Registrar o pagamento desta despesa">💳 Registrar pagamento</button>` : '')}</td>
         </tr>`;
       }).join('')
       // Linha de total ao final da lista filtrada (pedido 03/10/2026: "daria de
@@ -21362,7 +21497,7 @@ async function carregarDespesas() {
       // lançamentos que batem com os filtros atuais, não só os até 300 exibidos.
       + `</tbody><tfoot><tr style="border-top:2px solid var(--border);font-weight:700">`
       + `<td colspan="9" style="font-size:.78rem;text-align:right;padding:8px 10px">Total filtrado (${totalFiltradoQtd} lançamento${totalFiltradoQtd!==1?'s':''})${avisoCorte}:</td>`
-      + `<td style="font-size:.85rem">R$ ${totalFiltradoValor.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</td>`
+      + `<td style="font-size:.85rem;white-space:nowrap">R$ ${totalFiltradoValor.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</td>`
       + `<td colspan="3"></td>`
       + `</tr></tfoot></table></div>`;
   } catch(e) {
@@ -21481,7 +21616,7 @@ async function rdccAtualizarMedicaoPorCC(cc) {
   const doCC = medicoes
     .sort((a,b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, {numeric:true}));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao||''} (${m.Status||''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída','Cancelada','Faturada'].includes(m.Status));
     if (hint) hint.textContent = abertas.length
       ? `Medições em aberto: ${abertas.map(m=>m.NumMedicao).join(', ')}.`
@@ -21968,6 +22103,7 @@ function rdPodeConsolidar(i) {
   return true;
 }
 function _rdMontarRateioConsolidado(itens) {
+  return _consolRateio(itens, { fornecedor: i => i.Fornecedor || i.Colaborador || i.Beneficiario || '', descricao: i => i.Descricao || '', campoData: 'DataLancamento' });
   const linhas = [];
   itens.forEach(i => {
     const partes = (i.DivisaoCC && i.DivisaoCC.length) ? i.DivisaoCC : [{ cc: i.CentroCusto || '', medicao: i.NumMedicao || '', valor: i.Valor || 0 }];
@@ -22010,7 +22146,7 @@ function rdAbrirConsolidar() {
       <div style="font-size:.76rem;font-weight:700;margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted)">Rateio resultante</div>
       <div style="margin-bottom:14px">
         ${rateio.map(d => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:.8rem">
-          <span>${d.cc || '—'}${d.medicao ? (' · Medição ' + d.medicao) : ''}</span>
+          <span>${d.cc || '—'}${d.medicao ? (' · Medição ' + d.medicao) : ''}${_consolDetalheLinhaHtml(d)}</span>
           <span style="font-weight:700;white-space:nowrap">${fmtMoeda(d.valor)}</span>
         </div>`).join('')}
       </div>
@@ -22035,7 +22171,8 @@ async function rdConfirmarConsolidar() {
   const ccsUnicos = Array.from(new Set(rateio.map(d => d.cc))).filter(Boolean);
   const soma = itens.reduce((s, i) => s + (i.Valor || 0), 0);
   const fornecedoresUnicos = Array.from(new Set(itens.map(i => i.Fornecedor || i.Colaborador || i.Descricao).filter(Boolean)));
-  const fornecedorTxt = fornecedoresUnicos.length === 1 ? fornecedoresUnicos[0] : (fornecedoresUnicos.length + ' fornecedores');
+  const fornecedorTxt = _consolUnicos(itens.map(i => i.Fornecedor || i.Colaborador || i.Beneficiario));
+  const _cfgRd = { fornecedor: i => i.Fornecedor || i.Colaborador || i.Beneficiario || '', descricao: i => i.Descricao || '', campoData: 'DataLancamento' };
   const categoriasUnicas = new Set(itens.map(i => i.Categoria || ''));
   const subcategoriasUnicas = new Set(itens.map(i => i.Subcategoria || ''));
   const formasPgtoUnicas = new Set(itens.map(i => i.FormaPagamento || ''));
@@ -22046,23 +22183,26 @@ async function rdConfirmarConsolidar() {
   const comprovantesOrigem = itens.filter(i => i.ComprovanteUrl).map(i => ({
     url: i.ComprovanteUrl, nome: i.ComprovanteNome || '', fornecedor: i.Fornecedor || i.Colaborador || '', valor: i.Valor || 0, data: i.DataLancamento || '',
   }));
-  const historico = itens.map(i => ({
-    Id: i.Id, Fornecedor: i.Fornecedor || i.Colaborador || i.Descricao || '', CentroCusto: i.CentroCusto || '', NumMedicao: i.NumMedicao || '',
-    Valor: i.Valor || 0, Status: i.Status || '', Data: i.DataLancamento || '', ComprovanteUrl: i.ComprovanteUrl || '', ComprovanteNome: i.ComprovanteNome || '',
-  }));
+  const historico = _consolHistoricoCompleto(itens, 'DataLancamento');
+  const vencMaisRecente = itens.reduce((max, i) => ((i.Vencimento || '') > max ? i.Vencimento : max), '');
+  const pagos = itens.filter(i => i.DataPagamento);
+  const bancosUnicos = new Set(itens.map(i => i.Banco || ''));
 
-  const dados = {
+  const dados = Object.assign(_consolCamposComuns(itens), {
     Title: itens.length + ' lançamentos consolidados · ' + fornecedorTxt + ' · ' + (dataMaisRecente ? new Date(dataMaisRecente + 'T00:00:00').toLocaleDateString('pt-BR') : ''),
-    DataLancamento: dataMaisRecente, Vencimento: dataMaisRecente, Valor: Math.round(soma * 100) / 100, ValorTotal: Math.round(soma * 100) / 100,
+    DataLancamento: dataMaisRecente, Vencimento: vencMaisRecente || dataMaisRecente, Valor: Math.round(soma * 100) / 100, ValorTotal: Math.round(soma * 100) / 100,
     Empresa: itens[0].Empresa, CentroCusto: ccsUnicos.join(' + '), NumMedicao: '',
-    Fornecedor: fornecedorTxt, Descricao: 'Consolidação de ' + itens.length + ' lançamentos: ' + fornecedoresUnicos.join(', '),
+    Fornecedor: fornecedorTxt, Descricao: _consolDescricao(itens, _cfgRd),
+    Veiculo: _consolUnicos(rateio.map(d => d.veiculo)), NumeroNF: _consolUnicos(itens.map(i => i.NumeroNF)), Municipio: _consolUnicos(itens.map(i => i.Municipio)),
+    Banco: bancosUnicos.size === 1 ? (itens[0].Banco || '') : '',
+    DataPagamento: (statusFinal === 'Pago' && pagos.length === itens.length) ? pagos.reduce((m, i) => (i.DataPagamento > m ? i.DataPagamento : m), '') : '',
     Categoria: categoriasUnicas.size === 1 ? itens[0].Categoria : '', Subcategoria: subcategoriasUnicas.size === 1 ? itens[0].Subcategoria : '',
     NaturezaEconomica: subcategoriasUnicas.size === 1 ? rdNaturezaDeSubcategoriaDespesas(itens[0].Subcategoria) : '',
     FormaPagamento: formasPgtoUnicas.size === 1 ? itens[0].FormaPagamento : '',
     TipoPagamento: 'avista', NumParcela: 1, TotalParcelas: 1,
     ResponsavelLancamento: window._currentUser ? window._currentUser.name : '', LancadoPor: window._currentUser ? window._currentUser.name : 'Desconhecido',
     Status: statusFinal, Conferido: false, DivisaoCC: rateio, ComprovantesOrigem: comprovantesOrigem, HistoricoConsolidacaoDespesa: historico,
-  };
+  });
   const novo = await dbInserir('Despesas', dados);
   if (!novo || !novo.Id) { showToast('❌ Erro ao consolidar.'); return; }
   for (const i of itens) await dbRemover('Despesas', i.Id).catch(() => {});
@@ -22103,7 +22243,7 @@ async function rdVisualizarDespesa(id) {
   const ccBloco = (ccTxt, divisaoCC, numMedicao, rotulo) => {
     if (divisaoCC && divisaoCC.length) {
       return divisaoCC.map((d,idx) => linha(
-        rotulo + ' ' + (idx+1)+'/'+divisaoCC.length + (d.medicao?' · Medição '+d.medicao:''),
+        rotulo + ' ' + (idx+1)+'/'+divisaoCC.length + (d.cc ? ' · ' + d.cc : '') + (d.medicao?' · Medição '+d.medicao:'') + _consolDetalheLinhaHtml(d),
         'R$ '+(d.valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})
       )).join('');
     }
@@ -22148,7 +22288,12 @@ async function rdVisualizarDespesa(id) {
       ${i.Observacao ? linha('Observação', i.Observacao) : ''}
       ${i.ConferidoPor ? linha('Conferido por', i.ConferidoPor + (i.DataConferencia ? ' em ' + fmtData(i.DataConferencia) : '')) : ''}
       ${i.OrigemPrestacaoContas ? linha('Origem', '📑 Prestação de Contas') : ''}
-      ${i.ComprovanteUrl ? `<div style="margin-top:8px"><a href="${i.ComprovanteUrl}" target="_blank" style="color:var(--blue);font-size:.8rem">📎 Ver comprovante</a></div>` : ''}
+      ${(i.ComprovantesOrigem && i.ComprovantesOrigem.length)
+        ? `<div style="margin-top:8px"><div style="font-size:.78rem;font-weight:700;margin-bottom:4px">📎 Comprovantes (${i.ComprovantesOrigem.length})</div>${i.ComprovantesOrigem.map(c => `<div style="font-size:.76rem;margin-bottom:2px"><a href="${c.url}" target="_blank" style="color:var(--blue)">📎 ${c.fornecedor||'comprovante'}${c.data?(' — '+fmtData(c.data)):''} — R$ ${(c.valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</a></div>`).join('')}</div>`
+        : (i.ComprovanteUrl ? `<div style="margin-top:8px"><a href="${i.ComprovanteUrl}" target="_blank" style="color:var(--blue);font-size:.8rem">📎 Ver comprovante</a></div>` : '')}
+      ${(i.HistoricoConsolidacaoDespesa && i.HistoricoConsolidacaoDespesa.length)
+        ? `<div style="margin-top:10px;padding:10px;background:var(--surface2);border-radius:8px"><div style="font-size:.76rem;font-weight:700;margin-bottom:6px">🧩 Consolidado de ${i.HistoricoConsolidacaoDespesa.length} lançamentos</div>${i.HistoricoConsolidacaoDespesa.map(h => `<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:2px">${h.Fornecedor||h.Colaborador||'—'}${h.Descricao && h.Descricao !== h.Fornecedor ? ' · ' + h.Descricao : ''}${h.Veiculo ? ' · 🚗 ' + h.Veiculo : ''} — R$ ${(h.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}${h.NumMedicao?(' · Medição '+h.NumMedicao):''}</div>`).join('')}${(currentProfile === 'diretoria' && i.HistoricoConsolidacaoDespesa.every(h => h && h._completo)) ? `<button class="btn-secondary" style="margin-top:8px;font-size:.74rem;padding:5px 10px" onclick="finDesfazerConsolidacao('Despesas', ${i.Id})">↩️ Desfazer consolidação</button>` : ''}</div>`
+        : ''}
     </div>`;
   document.body.appendChild(modal);
 }
@@ -34855,7 +35000,7 @@ async function servAtualizarMedicaoPorCC(tipo, cc) {
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const doCC = medicoes.sort((a, b) => String(a.NumMedicao).localeCompare(String(b.NumMedicao), undefined, { numeric: true }));
   if (doCC.length) {
-    if (dl) dl.innerHTML = doCC.map(m => `<option value="${m.NumMedicao}">${m.NumMedicao} — ${m.Descricao || ''} (${m.Status || ''})</option>`).join('');
+    if (dl) dl.innerHTML = doCC.map(m => bmRotuloOpcao(m)).join('');
     const abertas = doCC.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
     if (hint) {
       hint.textContent = abertas.length
@@ -37844,6 +37989,22 @@ function _medNumeroBMdoRegistroObras(r) {
   const n = parseFloat(m[1]); // tira zero à esquerda ('07'→'7'), preserva decimal ('07.1'→'7.1')
   return isNaN(n) ? m[1] : String(n);
 }
+/* -- Observações de um BM (pedido Tiago 17/12/2026: ao escolher o contrato,
+   aparecer as observações do que se trata cada BM): observação geral (Obs)
+   + observação de cada item contratual (Itens[].obs), sem repetir. -- */
+function bmObsDoRegistro(r) {
+  if (!r) return '';
+  const partes = [r.Obs, r.Observacoes, r.Observacao];
+  (Array.isArray(r.Itens) ? r.Itens : []).forEach(it => { if (it && it.obs) partes.push(it.obs); });
+  return Array.from(new Set(partes.map(v => String(v || '').replace(/\s+/g, ' ').trim()).filter(Boolean))).join(' · ');
+}
+/* Texto de cada opção da lista de BMs: "Nº — descrição · Obs: ... (status)". */
+function bmRotuloOpcao(m) {
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const obs = bmObsDoRegistro(m);
+  const obsCurta = obs.length > 140 ? obs.slice(0, 137) + '…' : obs;
+  return `<option value="${esc(m.NumMedicao)}">${esc(m.NumMedicao)} — ${esc(m.Descricao || '')}${obsCurta ? ' · Obs: ' + esc(obsCurta) : ''}${m.Status ? ' (' + esc(m.Status) + ')' : ''}</option>`;
+}
 async function medicoesDoCCviaProjetos(contratoChave, ccId) {
   if (contratoChave === 'obras2025022101') {
     const lista = await dbLer('MedicoesEnergisa').catch(() => []);
@@ -37851,6 +38012,7 @@ async function medicoesDoCCviaProjetos(contratoChave, ccId) {
       Id: r.Id, CentroCusto: ccId,
       NumMedicao: _medNumeroBMdoRegistroObras(r),
       Descricao: (r.FrenteNome || '') + (r.Periodo ? ' — ' + r.Periodo.replace(/^BM\s*\d+(?:\.\d+)?\s*-\s*/i, '') : ''),
+      Obs: bmObsDoRegistro(r),
       Valor: r.Valor || 0,
       Status: CC_MEDICAO_STATUS_MAP_CMED[r.Status] || r.Status || 'Em elaboração',
       Empresa: 'Expedian', NotaFiscal: '',
@@ -37862,7 +38024,7 @@ async function medicoesDoCCviaProjetos(contratoChave, ccId) {
   return lista.filter(r => r.ContratoChave === contratoChave).map(r => ({
     Id: r.Id, CentroCusto: ccId,
     NumMedicao: (function(){ const n = parseFloat(r.NumeroBM); return isNaN(n) ? (r.NumeroBM || '—') : String(n); })(),
-    Descricao: r.Descricao || '', Valor: r.Valor || 0,
+    Descricao: r.Descricao || '', Obs: bmObsDoRegistro(r), Valor: r.Valor || 0,
     Status: CC_MEDICAO_STATUS_MAP_CMED[r.Status] || r.Status || 'Em andamento',
     Empresa: 'Expedian', NotaFiscal: r.NF || '',
     _origemNativa: 'MedicoesContratosEnergisa', _origemId: r.Id,
@@ -37902,7 +38064,7 @@ async function bmMostrarDescricao(hintEl, numMedicao) {
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const m = medicoes.find(x => String(x.NumMedicao) === num);
   hintEl.innerHTML = m
-    ? `📋 <strong>BM ${m.NumMedicao}:</strong> ${m.Descricao || '(sem descrição cadastrada)'}${m.Status ? ` <span style="opacity:.65">· ${m.Status}</span>` : ''}`
+    ? `📋 <strong>BM ${m.NumMedicao}:</strong> ${m.Descricao || '(sem descrição cadastrada)'}${m.Status ? ` <span style="opacity:.65">· ${m.Status}</span>` : ''}${bmObsDoRegistro(m) ? `<div style="margin-top:2px">📝 <strong>Obs.:</strong> ${String(bmObsDoRegistro(m)).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</div>` : ''}`
     : textoBase;
 }
 
@@ -78198,6 +78360,18 @@ function _planLinhaSaida(r, extra) {
   }
   return Object.assign(linha, extra || {});
 }
+/* Linha de rateio vinda de consolidação (17/12/2026) leva o fornecedor/
+   descrição/tipo/subcategoria do lançamento original — cada linha da
+   planilha fica com os dados reais, em vez dos do consolidado. */
+function _planExtrasLinhaRateio(dv) {
+  const o = {};
+  if (!dv) return o;
+  if (dv.fornecedor) o.J = dv.fornecedor;
+  if (dv.descricao) o.T = dv.descricao;
+  if (dv.subcategoria) o.E = dv.subcategoria;
+  if (dv.modalidade) { const m = String(dv.modalidade).toLowerCase(); o.I = m === 'socio' ? 'Sócio' : (m === 'servicos' ? 'Serviços' : 'Fornecedor'); }
+  return o;
+}
 function _planDividir(base, r, chave, valorCampo) {
   const div = Array.isArray(r.DivisaoCC) ? r.DivisaoCC.filter(d => d && d.cc) : [];
   if (div.length < 2) return [[chave, base]];
@@ -78279,7 +78453,7 @@ function _planDesejadas(desp, contas, rec) {
     if (c.DespesaId || c.Provisorio) continue;
     const pfxC = _planCriadoDepois(c) ? 'CP-' : 'CPH-';
     const base = _planLinhaSaida(Object.assign({}, c, { DataLancamento: c.DataLancamento || String(c.Created || '').slice(0, 10), TipoPagamento: c.Parcelamento, Status: c.Status === 'Pago' ? 'Pago' : c.Status, Banco: c.BancoPagamento }));
-    for (const [k, v] of _planDividir(base, c, pfxC + c.Id, (dv, n) => ({ K: dv.cc, AB: _planNum(dv.medicao), M: 'Parcelado', N: n, O: _planValor(dv.valor), AC: dv.veiculo ? _planVeiculo(dv.veiculo) : base.AC }))) saidas.set(k, v);
+    for (const [k, v] of _planDividir(base, c, pfxC + c.Id, (dv, n) => ({ K: dv.cc, AB: _planNum(dv.medicao), M: 'Parcelado', N: n, O: _planValor(dv.valor), AC: dv.veiculo ? _planVeiculo(dv.veiculo) : base.AC }, _planExtrasLinhaRateio(dv)))) saidas.set(k, v);
   }
   // Despesas (inclui prestações aprovadas e contas pagas)
   for (const d of desp) {
@@ -78289,7 +78463,7 @@ function _planDesejadas(desp, contas, rec) {
     if (origem.Provisorio || d.Provisorio) continue;
     if (!_planCriadoDepois(origem)) chave = chave.replace(/^CP-/, 'CPH-').replace(/^D-/, 'DH-');
     const base = _planLinhaSaida(d, origem !== d ? { B: _planSerial(origem.DataLancamento || String(origem.Created || '').slice(0, 10)) } : null);
-    for (const [k, v] of _planDividir(base, d, chave, (dv, n) => ({ K: dv.cc, AB: _planNum(dv.medicao), M: 'Parcelado', N: n, O: _planValor(dv.valor), AC: dv.veiculo ? _planVeiculo(dv.veiculo) : base.AC }))) saidas.set(k, v);
+    for (const [k, v] of _planDividir(base, d, chave, (dv, n) => ({ K: dv.cc, AB: _planNum(dv.medicao), M: 'Parcelado', N: n, O: _planValor(dv.valor), AC: dv.veiculo ? _planVeiculo(dv.veiculo) : base.AC }, _planExtrasLinhaRateio(dv)))) saidas.set(k, v);
   }
   // Receitas
   for (const x of rec) {
@@ -78926,7 +79100,10 @@ async function planilhaSincronizar(manual) {
     // só espelha o histórico todo de Receitas depois que a reconciliação única
     // (adoção das linhas manuais) terminou — senão duplicaria tudo.
     _plan.receitasTodas = await _planReconciliarReceitas(token, sessao, item, res);
-    const des = _planDesejadas(d.lista, c.lista, r.lista);
+    // Lançamento Cancelado (ex.: duplicado achado na conciliação) não vai para a
+  // planilha — a sync limpa a linha que já existia (17/12/2026).
+  const _naoCanc = l => (l || []).filter(x => !/^cancelad/i.test(String(x && x.Status || '')));
+  const des = _planDesejadas(_naoCanc(d.lista), _naoCanc(c.lista), _naoCanc(r.lista));
     await _planReconciliarSaidas(token, sessao, item, res);
     await _planSincronizarAba(token, sessao, item, PLAN_SYNC.abas.saidas, des.saidas, res);
     await _planSincronizarAba(token, sessao, item, PLAN_SYNC.abas.receitas, des.receitas, res);
@@ -80133,10 +80310,114 @@ function finBadgeIdSync(tabela, i) {
   return `<span style="font-size:.6rem;color:var(--text-muted);cursor:pointer;user-select:all" title="Identificador deste lançamento — o mesmo número aparece na planilha financeira (às vezes com um H extra no prefixo, tipo DH- em vez de D-, pra lançamentos de antes de 08/11/2026 — é o mesmo lançamento). Clique pra copiar." onclick="event.stopPropagation(); navigator.clipboard && navigator.clipboard.writeText('${chaveEsc}').then(()=>showToast('📋 ${chaveEsc} copiado!')).catch(()=>{})">🔑 ${chave}</span>`;
 }
 
+/* ===== Célula de ações das listas de Receitas e Despesas (pedido Tiago
+   17/12/2026: "os botões de editar e visualizar sejam únicos, com lista
+   suspensa"; "coloque o botão de registrar recebimento"; o código 🔑 fica
+   embaixo do botão Conferir). Linha 1: botão de baixa (quando cabe) + menu
+   "Ações ▾" (Visualizar, Editar, Excluir). Linha 2: Conferir. Linha 3: 🔑. */
+function finCelulaAcoes(tabela, i, botaoBaixa) {
+  return `<div class="fin-acoes-linha">${botaoBaixa || ''}<button class="btn-secondary fin-btn-menu" onclick="finAbrirMenuAcoes(event, '${tabela}', ${i.Id})" title="Visualizar, editar ou excluir">⋯ Ações ▾</button></div>`
+    + `<div class="fin-acoes-sub">${finBadgeConferencia(tabela, i)}${finBadgeIdSync(tabela, i)}</div>`;
+}
+function finFecharMenuAcoes() {
+  const m = document.getElementById('fin-menu-acoes'); if (m) m.remove();
+  document.removeEventListener('click', _finMenuForaClique, true);
+  window.removeEventListener('scroll', finFecharMenuAcoes, true);
+}
+function _finMenuForaClique(ev) {
+  const m = document.getElementById('fin-menu-acoes');
+  if (m && !m.contains(ev.target)) finFecharMenuAcoes();
+}
+function finAbrirMenuAcoes(ev, tabela, id) {
+  ev.stopPropagation();
+  const jaAberto = document.getElementById('fin-menu-acoes');
+  const mesmo = jaAberto && jaAberto.dataset.chave === tabela + id;
+  finFecharMenuAcoes();
+  if (mesmo) return;
+  const dir = currentProfile === 'diretoria';
+  let itens = [];
+  if (tabela === 'Receitas') {
+    const r = (window._rcFiltradas || []).find(x => x.Id === id) || {};
+    itens = [['👁️ Visualizar', `rcVisualizarReceita(${id})`], ['✏️ Editar', `rcAbrirEdicaoReceita(${id})`]];
+    if (rcPodeReceberEmLote(r)) itens.push(['💰 Registrar recebimento', `rcAbrirLoteRecebimento(${id})`]);
+    if (dir) itens.push(['🗑️ Excluir', `rcExcluirReceita(${id})`, 'perigo']);
+  } else if (tabela === 'Despesas') {
+    const d = (window._rdDespesasPorId || {})[id] || {};
+    itens = [['👁️ Visualizar', `rdVisualizarDespesa(${id})`], ['✏️ Editar', `rdAbrirEdicaoDespesa(${id})`]];
+    if (rdPodeRegistrarPagamento(d)) itens.push(['💳 Registrar pagamento', `rdAbrirRegistrarPagamento(${id})`]);
+    if (dir) itens.push(['🗑️ Excluir', `rdExcluirDespesa(${id})`, 'perigo']);
+  }
+  const menu = document.createElement('div');
+  menu.id = 'fin-menu-acoes'; menu.className = 'fin-menu-acoes'; menu.dataset.chave = tabela + id;
+  menu.innerHTML = itens.map(([rot, fn, cls]) => `<button class="${cls || ''}" onclick="finFecharMenuAcoes();${fn}">${rot}</button>`).join('');
+  document.body.appendChild(menu);
+  const b = ev.currentTarget.getBoundingClientRect();
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  let top = b.bottom + 4; if (top + mh > window.innerHeight - 8) top = Math.max(8, b.top - mh - 4);
+  let left = b.right - mw; if (left < 8) left = 8;
+  menu.style.top = top + 'px'; menu.style.left = left + 'px';
+  setTimeout(() => { document.addEventListener('click', _finMenuForaClique, true); window.addEventListener('scroll', finFecharMenuAcoes, true); }, 0);
+}
+
+/* Pagamento individual de uma Despesa em aberto (pedido Tiago 17/12/2026 —
+   mesmo botão de baixa que entrou em Receitas). Despesas vindas de Contas a
+   Pagar continuam sendo pagas por lá (é lá que fica o histórico da parcela). */
+function rdPodeRegistrarPagamento(i) {
+  return !!i && i.Status !== 'Pago' && i.Status !== 'Cancelado' && !i.ContaPagarId && !i._origemCP;
+}
+function rdAbrirRegistrarPagamento(id) {
+  const i = (window._rdDespesasPorId || {})[id];
+  if (!i) { showToast('⚠️ Despesa não encontrada — recarregue a lista.'); return; }
+  const existente = document.getElementById('rd-pag-modal'); if (existente) existente.remove();
+  const hoje = new Date().toISOString().slice(0, 10);
+  const fmtMoeda = v => 'R$ ' + (v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const bancos = typeof bancosDaEmpresa === 'function' ? bancosDaEmpresa(i.Empresa) : [];
+  const modal = document.createElement('div');
+  modal.id = 'rd-pag-modal';
+  modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  modal.innerHTML = `
+    <div style="background:var(--surface);border-radius:14px;padding:20px;max-width:480px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,.4)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <div style="font-weight:800;font-size:1rem">💳 Registrar pagamento</div>
+        <div style="cursor:pointer;font-size:1.1rem;color:var(--text-muted)" onclick="document.getElementById('rd-pag-modal').remove()">✕</div>
+      </div>
+      <div style="font-size:.82rem;margin-bottom:4px"><strong>${(typeof rdDescricaoModalidade === 'function' ? rdDescricaoModalidade(i) : (i.Fornecedor || '—'))}</strong></div>
+      <div style="font-size:.76rem;color:var(--text-muted);margin-bottom:12px">${i.CentroCusto || '—'}${i.Vencimento ? ' · vence ' + new Date(i.Vencimento + 'T00:00:00').toLocaleDateString('pt-BR') : ''}</div>
+      <div style="font-size:.8rem;font-weight:700;margin-bottom:12px">Valor: ${fmtMoeda(i.Valor)}</div>
+      <div class="form-group" style="margin-bottom:12px">
+        <label style="font-size:.78rem;font-weight:600">Banco / Conta de pagamento</label>
+        <input id="rd_pag_banco" type="text" list="rd_pag_banco_dl" placeholder="Ex: Sicoob 5024" value="${(i.Banco || '').replace(/"/g, '&quot;')}" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
+        <datalist id="rd_pag_banco_dl">${bancos.map(b => `<option value="${b}">`).join('')}</datalist>
+      </div>
+      <div class="form-group" style="margin-bottom:14px">
+        <label style="font-size:.78rem;font-weight:600">Data do pagamento</label>
+        <input id="rd_pag_data" type="date" value="${hoje}" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border)">
+      </div>
+      <div style="display:flex;gap:10px">
+        <button class="btn-secondary" style="flex:1" onclick="document.getElementById('rd-pag-modal').remove()">Cancelar</button>
+        <button class="btn-primary" style="flex:1;background:var(--green-main)" onclick="rdConfirmarRegistrarPagamento(${id})">💳 Confirmar pagamento</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+}
+async function rdConfirmarRegistrarPagamento(id) {
+  const i = (window._rdDespesasPorId || {})[id];
+  const banco = ((document.getElementById('rd_pag_banco') || {}).value || '').trim();
+  const data = (document.getElementById('rd_pag_data') || {}).value;
+  if (!banco) { showToast('⚠️ Informe o banco/conta de pagamento.'); return; }
+  if (!data) { showToast('⚠️ Informe a data do pagamento.'); return; }
+  const btn = document.querySelector('#rd-pag-modal .btn-primary');
+  if (btn) { btn.disabled = true; btn.textContent = ' Salvando...'; }
+  const ok = await dbAtualizar('Despesas', id, { Status: 'Pago', DataPagamento: data, Banco: (typeof rdNormalizarBanco === 'function' ? rdNormalizarBanco(banco, i && i.Empresa) : banco) });
+  const m = document.getElementById('rd-pag-modal'); if (m) m.remove();
+  showToast(ok ? '✅ Pagamento registrado!' : '❌ Erro ao registrar o pagamento.');
+  if (ok) carregarDespesas();
+}
+
 function finBadgeConferencia(tabela, i) {
   const data = i.ConferidoEm ? new Date(i.ConferidoEm).toLocaleDateString('pt-BR') : '';
   return i.Conferido
-    ? `<span style="font-size:.63rem;color:var(--green-main)" title="Conferido por ${(i.ConferidoPor||'').replace(/"/g,'&quot;')} em ${data}">✅ Conferido</span> <button class="btn-secondary" style="padding:1px 4px;font-size:.6rem" title="Desfazer conferência" onclick="finToggleConferido('${tabela}', ${i.Id}, true)">↩️</button>`
+    ? `<span style="white-space:nowrap"><span style="font-size:.63rem;color:var(--green-main)" title="Conferido por ${(i.ConferidoPor||'').replace(/"/g,'&quot;')} em ${data}">✅ Conferido</span> <button class="btn-secondary" style="padding:1px 4px;font-size:.6rem" title="Desfazer conferência" onclick="finToggleConferido('${tabela}', ${i.Id}, true)">↩️</button></span>`
     : `<button class="btn-secondary" style="padding:2px 6px;font-size:.63rem" title="Marcar este lançamento como conferido" onclick="finToggleConferido('${tabela}', ${i.Id}, false)">⚪ Conferir</button>`;
 }
 async function rdMarcarConferidosSelecionados() {
