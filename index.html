@@ -4975,6 +4975,50 @@ function prestFrentePorId(id) {
 // Garante que o CC da frente exista como <option> no select (EMPRESAS_CC e
 // _centrosCustoVisiveis podem não listar um CC administrativo para o
 // colaborador) e seleciona.
+/* ===== BM na Prestação de Contas (17/12/2026) ===== */
+async function prestAtualizarBMs(cc, preferido) {
+  const row = document.getElementById('prest_bm_row');
+  const sel = document.getElementById('prest_numbm_sel');
+  const outro = document.getElementById('prest_numbm_outro');
+  const hint = document.getElementById('prest_numbm_hint');
+  if (!row || !sel) return;
+  const divisao = (document.getElementById('prest_tem_divisaocc') || {}).checked;
+  if (!cc || divisao) { row.style.display = 'none'; sel.innerHTML = '<option value="">— Sem BM / não sei —</option>'; if (outro) { outro.value = ''; outro.style.display = 'none'; } if (hint) hint.textContent = ''; return; }
+  row.style.display = '';
+  const ccId = _ccIdPuro(cc);
+  sel.innerHTML = '<option value="">Carregando BMs do contrato...</option>';
+  let meds = [];
+  try { meds = await medicoesParaCC(ccId); } catch (e) { meds = []; }
+  meds = (meds || []).filter(m => m && m.NumMedicao !== undefined && m.NumMedicao !== '' && m.Status !== 'Cancelada')
+    .sort((a, b) => String(b.NumMedicao).localeCompare(String(a.NumMedicao), undefined, { numeric: true }));
+  const abertas = meds.filter(m => !['Concluída', 'Cancelada', 'Faturada'].includes(m.Status));
+  const fechadas = meds.filter(m => ['Concluída', 'Faturada'].includes(m.Status));
+  const grupo = (t, l) => l.length ? `<optgroup label="${t}">${l.map(bmRotuloOpcao).join('')}</optgroup>` : '';
+  sel.innerHTML = '<option value="">— Sem BM / não sei —</option>' + grupo('BMs em aberto', abertas) + grupo('BMs já faturados/concluídos', fechadas) + '<option value="__outro__">✏️ Outro (digitar o nº)</option>';
+  if (hint) { hint.dataset.ccId = ccId; hint.dataset.textoBase = meds.length ? (abertas.length ? 'BMs em aberto neste contrato: ' + abertas.map(m => m.NumMedicao).join(', ') : 'Nenhum BM em aberto — escolha um já faturado ou digite em "Outro".') : 'Nenhum BM cadastrado para este contrato — use "Outro" para digitar, ou deixe em branco.'; }
+  const pref = preferido != null && preferido !== '' ? String(preferido) : '';
+  if (pref) {
+    if ([...sel.options].some(o => o.value === pref)) sel.value = pref;
+    else { sel.value = '__outro__'; if (outro) outro.value = pref; }
+  } else sel.value = '';
+  prestNumBMMudou(true);
+}
+function prestNumBMMudou(semMarcar) {
+  const sel = document.getElementById('prest_numbm_sel');
+  const outro = document.getElementById('prest_numbm_outro');
+  const hint = document.getElementById('prest_numbm_hint');
+  if (!sel) return;
+  if (outro) outro.style.display = sel.value === '__outro__' ? '' : 'none';
+  if (!semMarcar) window._prestBmEscolhidoManual = true;
+  const v = prestNumBMValor();
+  if (hint) { if (v) bmMostrarDescricao(hint, v); else hint.innerHTML = hint.dataset.textoBase || ''; }
+}
+function prestNumBMValor() {
+  const sel = document.getElementById('prest_numbm_sel');
+  if (!sel) return '';
+  if (sel.value === '__outro__') return ((document.getElementById('prest_numbm_outro') || {}).value || '').trim();
+  return sel.value || '';
+}
 function _prestFrenteSelecionarCC(f) {
   const emp = document.getElementById('prest_empresa');
   if (emp && f.Empresa) { emp.value = f.Empresa; atualizarCCsPrest(); }
@@ -4984,6 +5028,7 @@ function _prestFrenteSelecionarCC(f) {
     const o = document.createElement('option'); o.value = f.CentroCusto; o.textContent = f.CentroCusto; sel.appendChild(o);
   }
   sel.value = f.CentroCusto;
+  try { prestAtualizarBMs(f.CentroCusto, prestFrenteBMNaData(f, _prestDataDespesa())); } catch (e) {}
 }
 
 function prestFrenteAoEscolher() {
@@ -5743,7 +5788,7 @@ function pagePrestacao() {
     <div class="form-row">
       <div class="form-group">
         <label>Empresa</label>
-        <select id="prest_empresa" onchange="atualizarCCsPrest()">
+        <select id="prest_empresa" onchange="atualizarCCsPrest();prestAtualizarBMs('')">
           <option value="">Selecione a empresa...</option>
           <option>Expedian</option>
           <option>TL3</option>
@@ -5752,9 +5797,23 @@ function pagePrestacao() {
       </div>
       <div class="form-group">
         <label>Centro de Custo</label>
-        <select id="prest_cc">
+        <select id="prest_cc" onchange="prestAtualizarBMs(this.value)">
           <option value="">Selecione a empresa primeiro...</option>
         </select>
+      </div>
+    </div>
+
+    <!-- Linha 2a: Nº do BM do contrato escolhido (pedido Tiago 17/12/2026: "seleciona
+         o contrato mas não aparece a opção de escolher o BM"). Lista os BMs do
+         contrato com a descrição/observações; "Outro" permite digitar. -->
+    <div class="form-row" id="prest_bm_row" style="display:none">
+      <div class="form-group" style="grid-column:span 2">
+        <label>📋 Boletim de Medição (BM) <span style="font-size:.7rem;color:var(--text-muted)">(opcional — se não souber, o gestor/Financeiro informa na aprovação)</span></label>
+        <select id="prest_numbm_sel" onchange="prestNumBMMudou()" style="width:100%">
+          <option value="">— Sem BM / não sei —</option>
+        </select>
+        <input type="text" id="prest_numbm_outro" placeholder="Digite o nº do BM (ex: 27)" style="display:none;margin-top:6px" oninput="prestNumBMMudou()">
+        <div id="prest_numbm_hint" style="font-size:.7rem;color:var(--text-muted);margin-top:4px"></div>
       </div>
     </div>
 
@@ -6688,6 +6747,8 @@ function coletarDadosPrestacao(validar=false) {
   // Frente de trabalho escolhida: grava Frente/FrenteIds e o BM em execução
   // (NumMedicao) — ver bloco FRENTES DE TRABALHO.
   Object.assign(base, prestFrenteCamposExtras());
+  // BM escolhido no campo "Boletim de Medição" vale mais que o automático da frente.
+  if (!temDivisaoCC) { const bmEsc = prestNumBMValor(); if (bmEsc) base.NumMedicao = bmEsc; else if (window._prestBmEscolhidoManual) base.NumMedicao = ''; }
   if (!editandoId) {
     // Só em lançamento NOVO o Parcelamento/Tipo/quantidade vêm daqui — ver
     // nota acima sobre por que edição nunca inclui esses campos.
@@ -6728,6 +6789,7 @@ function limparFormPrestacao() {
   ['prest_data','prest_valor','prest_descricao','prest_num_parcelas','prest_venc_1parcela'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
   const emp=document.getElementById('prest_empresa');if(emp)emp.selectedIndex=0;
   const cc=document.getElementById('prest_cc');if(cc)cc.innerHTML='<option value="">Selecione a empresa primeiro...</option>';
+  window._prestBmEscolhidoManual=false; try { prestAtualizarBMs(''); } catch (e) {}
   const forn=document.getElementById('prest_fornecedor_input');if(forn)forn.value='';
   const fornSel=document.getElementById('prest_fornecedor_sel');if(fornSel)fornSel.value='';
   const hint=document.getElementById('prest_fornecedor_municipio_hint');if(hint)hint.textContent='';
@@ -7285,7 +7347,7 @@ async function pcEditarPrestacao(id) {
   set('prest_valor', r.Valor);
   set('prest_empresa', r.Empresa);
   atualizarCCsPrest();
-  setTimeout(() => set('prest_cc', r.CentroCusto), 60);
+  setTimeout(() => { set('prest_cc', r.CentroCusto); window._prestBmEscolhidoManual = false; prestAtualizarBMs((r.DivisaoCC && r.DivisaoCC.length) ? '' : r.CentroCusto, r.NumMedicao || ''); }, 60);
   set('prest_fornecedor_input', r.Fornecedor);
   set('prest_fornecedor_sel', r.Fornecedor);
   const hint = document.getElementById('prest_fornecedor_municipio_hint');
@@ -10158,6 +10220,7 @@ function aprovDivccToggle(pfx) {
   // precisa esconder/mostrar junto — veículo passa a ser escolhido linha a
   // linha dentro do rateio (pedido Tiago 16/11/2026).
   if (pfx === 'prest' && typeof prestFrotaToggle === 'function') prestFrotaToggle();
+  if (pfx === 'prest' && typeof prestAtualizarBMs === 'function') { const _cc = (document.getElementById('prest_cc') || {}).value || ''; prestAtualizarBMs(chk && chk.checked ? '' : _cc, prestNumBMValor()); }
 }
 function aprovDivccCCsDisponiveis(pfx) {
   const empresa = normalizarEmpresa(window['_aprovEmpresa_' + pfx] || '');
