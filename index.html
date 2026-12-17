@@ -5011,7 +5011,7 @@ function prestNumBMMudou(semMarcar) {
   if (outro) outro.style.display = sel.value === '__outro__' ? '' : 'none';
   if (!semMarcar) window._prestBmEscolhidoManual = true;
   const v = prestNumBMValor();
-  if (hint) { if (v) bmMostrarDescricao(hint, v); else hint.innerHTML = hint.dataset.textoBase || ''; }
+  if (hint) bmMostrarDescricao(hint, v);
 }
 function prestNumBMValor() {
   const sel = document.getElementById('prest_numbm_sel');
@@ -38231,13 +38231,98 @@ async function bmMostrarDescricao(hintEl, numMedicao) {
   if (!ccId) return;
   const textoBase = hintEl.dataset.textoBase || '';
   const num = (numMedicao || '').trim();
-  if (!num) { hintEl.innerHTML = textoBase; return; }
+  const limpar = () => { _bmRemoverCartao(hintEl); hintEl.innerHTML = textoBase; };
+  if (!num) { limpar(); return; }
   let medicoes = [];
   try { medicoes = await medicoesParaCC(ccId); } catch (e) { medicoes = []; }
   const m = medicoes.find(x => String(x.NumMedicao) === num);
-  hintEl.innerHTML = m
-    ? `📋 <strong>BM ${m.NumMedicao}:</strong> ${m.Descricao || '(sem descrição cadastrada)'}${m.Status ? ` <span style="opacity:.65">· ${m.Status}</span>` : ''}${bmObsDoRegistro(m) ? `<div style="margin-top:2px">📝 <strong>Obs.:</strong> ${String(bmObsDoRegistro(m)).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</div>` : ''}`
-    : textoBase;
+  if (!m) { limpar(); return; }
+  /* 17/12/2026 (pedido Tiago): a descrição do BM vai numa linha inteira logo
+     abaixo de Contrato/Nº Medição, e sempre mostra a observação — se o BM não
+     tiver observação, aparece o aviso com o botão para cadastrar ali mesmo. */
+  const alvo = _bmAlvoCartao(hintEl);
+  if (alvo !== hintEl) hintEl.innerHTML = '';
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const obs = bmObsDoRegistro(m);
+  const origem = m._origemNativa || 'Medicoes';
+  const idReg = m._origemId != null ? m._origemId : m.Id;
+  window._bmDescCtx = window._bmDescCtx || {};
+  const k = 'bm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  window._bmDescCtx[k] = { hintEl, num, origem, id: idReg };
+  const valor = (m.Valor || m.Valor === 0) ? ' · R$ ' + Number(m.Valor).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
+  alvo.innerHTML = `<div style="border-left:3px solid var(--primary,#3F261F);background:rgba(128,196,118,.10);padding:8px 10px;border-radius:6px;font-size:.74rem;line-height:1.45;color:var(--text)">
+    <div>📋 <strong>BM ${esc(m.NumMedicao)}</strong>${m.Status ? ` <span style="opacity:.7">· ${esc(m.Status)}</span>` : ''}<span style="opacity:.7">${valor}</span></div>
+    <div style="margin-top:3px"><strong>Itens:</strong> ${esc(m.Descricao || '(sem descrição cadastrada)')}</div>
+    <div style="margin-top:3px" id="${k}_obsv">📝 <strong>Obs.:</strong> ${obs ? esc(obs) : '<span style="color:#b45309">sem observação cadastrada neste BM</span>'}
+      <a href="javascript:void(0)" onclick="bmAbrirEdicaoObs('${k}')" style="margin-left:6px;font-weight:600;white-space:nowrap">✏️ ${obs ? 'editar' : 'adicionar observação'}</a></div>
+    <div id="${k}_obse" style="display:none;margin-top:5px;gap:6px;flex-wrap:wrap;align-items:center">
+      <input type="text" id="${k}_obsi" placeholder="Do que se trata este BM (ex.: empreendimento, frente, serviço)" style="flex:1 1 260px;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:.76rem" onkeydown="if(event.key==='Enter'){event.preventDefault();bmSalvarObs('${k}')}">
+      <button type="button" class="btn btn-primary btn-sm" onclick="bmSalvarObs('${k}')" style="padding:5px 10px;font-size:.74rem">💾 Salvar</button>
+      <button type="button" class="btn btn-sm" onclick="document.getElementById('${k}_obse').style.display='none'" style="padding:5px 10px;font-size:.74rem">Cancelar</button>
+    </div>
+  </div>`;
+}
+/* Lugar do cartão do BM: uma linha inteira logo depois do campo Nº Medição,
+   quando ele está numa grade/linha que quebra; nos campos pequenos (rateio
+   por linha, parcelas) fica no próprio hint, como antes. */
+function _bmAlvoCartao(hintEl) {
+  const fg = hintEl.closest('.form-group');
+  const pai = fg && fg.parentElement;
+  if (!fg || !pai) return hintEl;
+  const cs = getComputedStyle(pai);
+  const ehGrid = cs.display.indexOf('grid') >= 0;
+  const ehFlexQuebra = cs.display.indexOf('flex') >= 0 && cs.flexWrap === 'wrap';
+  if (!ehGrid && !ehFlexQuebra) return hintEl;
+  let alvo = fg.nextElementSibling;
+  if (!alvo || !alvo.classList.contains('bm-desc-full')) {
+    alvo = document.createElement('div');
+    alvo.className = 'bm-desc-full';
+    fg.after(alvo);
+  }
+  alvo.style.cssText = 'grid-column:1/-1;flex:1 1 100%;width:100%;min-width:0;margin:-4px 0 8px';
+  hintEl._bmCartao = alvo;
+  alvo._bmHint = hintEl;
+  alvo._bmCampo = fg.querySelector('select, input[type="text"], input:not([type])');
+  alvo._bmCc = hintEl.dataset.ccId;
+  if (!window._bmCartaoVigia) {
+    /* Se o contrato mudar ou o campo de BM for limpo por código (sem evento),
+       o cartão antigo some sozinho. */
+    window._bmCartaoVigia = setInterval(() => {
+      document.querySelectorAll('.bm-desc-full').forEach(c => {
+        const h = c._bmHint, campo = c._bmCampo;
+        const val = campo ? String(campo.value || '').trim() : '';
+        const vazio = !val || (campo.tagName === 'SELECT' && val === '__outro__' && !(document.getElementById('prest_numbm_outro') || {}).value);
+        if (!h || !h.isConnected || h.dataset.ccId !== c._bmCc || vazio) { c.remove(); if (h) { h._bmCartao = null; if (h.isConnected && !h.innerHTML) h.innerHTML = h.dataset.textoBase || ''; } }
+      });
+    }, 1500);
+  }
+  return alvo;
+}
+function _bmRemoverCartao(hintEl) {
+  const c = hintEl && hintEl._bmCartao;
+  if (c && c.parentElement) c.remove();
+  if (hintEl) hintEl._bmCartao = null;
+}
+async function bmAbrirEdicaoObs(k) {
+  const ctx = (window._bmDescCtx || {})[k]; if (!ctx) return;
+  const box = document.getElementById(k + '_obse'), inp = document.getElementById(k + '_obsi');
+  if (!box || !inp) return;
+  box.style.display = 'flex';
+  try {
+    const lista = await dbLer(ctx.origem);
+    const r = (lista || []).find(x => x.Id === ctx.id);
+    inp.value = r ? (r.Obs || r.Observacoes || r.Observacao || '') : '';
+  } catch (e) {}
+  inp.focus();
+}
+async function bmSalvarObs(k) {
+  const ctx = (window._bmDescCtx || {})[k]; if (!ctx) return;
+  const inp = document.getElementById(k + '_obsi'); if (!inp) return;
+  const texto = inp.value.replace(/\s+/g, ' ').trim();
+  const ok = await dbAtualizar(ctx.origem, ctx.id, { Obs: texto });
+  if (!ok) { showToast('⚠️ Não foi possível salvar a observação do BM.'); return; }
+  showToast('✅ Observação do BM ' + ctx.num + ' salva.');
+  bmMostrarDescricao(ctx.hintEl, ctx.num);
 }
 
 /* Abre/fecha o painel de Medições dentro do modal de Detalhes do CC.
