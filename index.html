@@ -73036,6 +73036,104 @@ async function _odDestinoParaMover(token, pastaBaseDestino) {
   return await garantirPastaOneDrive(token, raiz.driveId, raiz.itemId, pastaBaseDestino);
 }
 
+/* -- Conferido → Movimento Mensal (pedido Tiago 18/12/2026: "depois que
+   confirmar no APP e apertar o botão conferido ele deve sair [de Contas a
+   Pagar] e ir para movimento mensal com mês e conta correspondente").
+   Ao marcar um lançamento PAGO como conferido, o documento anexado (boleto/
+   NF — já juntado com o comprovante pela conferência diária, se ela rodou
+   antes) é MOVIDO para "<empresa> › 02 - Financeiro › 05 - Movimento Mensal ›
+   Ano AAAA › MM - Mês AAAA › NN - <Banco>" (mês da DATA DE PAGAMENTO), e o
+   link é atualizado em todos os lançamentos que apontavam pro arquivo.
+   Só move arquivos que estão em Contas a Pagar (pasta financeira nova ou a
+   antiga Dados Operacionais/ContasPagar|Despesas) — Prestação de Contas e
+   Recibos continuam no APP. Sem acesso/sem banco/sem data: não mexe em nada. -- */
+const OD_MOV_SUB = '05 - Movimento Mensal';
+let _odMovRaizCache = {};
+async function _resolverRaizMovimento(token, chave) {
+  if (_odMovRaizCache[chave]) return _odMovRaizCache[chave];
+  const cfg = OD_FIN_EMPRESAS[chave] || OD_FIN_EMPRESAS.EXPEDIAN;
+  try {
+    const central = await resolverPastaAppExpedian(token);
+    if (!central) return null;
+    const H = { headers: { 'Authorization': 'Bearer ' + token } };
+    const base = 'https://graph.microsoft.com/v1.0/drives/' + central.driveId + '/items/';
+    let atual = central.itemId;
+    for (let i = 0; i < cfg.sobe; i++) {
+      const r = await fetch(base + atual + '?$select=id,parentReference', H);
+      if (!r.ok) return null;
+      const j = await r.json();
+      atual = j.parentReference && j.parentReference.id;
+      if (!atual) return null;
+    }
+    const caminho = cfg.caminho.replace(/04 - Contas a Pagar$/, OD_MOV_SUB).split('/').map(encodeURIComponent).join('/');
+    const r2 = await fetch(base + atual + ':/' + caminho + '?$select=id', H);
+    if (!r2.ok) return null;
+    const j2 = await r2.json();
+    _odMovRaizCache[chave] = { driveId: central.driveId, itemId: j2.id };
+    return _odMovRaizCache[chave];
+  } catch (e) { console.warn('[OD] Erro ao resolver Movimento Mensal', e); return null; }
+}
+function _odNormBanco(s) {
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^\d+(\.\d+)?\s*-\s*/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+async function _odPastaBancoNoMes(token, driveId, mesId, banco) {
+  const H = { headers: { 'Authorization': 'Bearer ' + token } };
+  const r = await fetch('https://graph.microsoft.com/v1.0/drives/' + driveId + '/items/' + mesId + '/children?$select=id,name,folder&$top=200', H);
+  if (!r.ok) return null;
+  const pastas = ((await r.json()).value || []).filter(x => x.folder);
+  const alvo = _odNormBanco(banco);
+  let achou = pastas.find(p => _odNormBanco(p.name) === alvo);
+  if (!achou) achou = pastas.find(p => { const n = _odNormBanco(p.name); return n && !/^extratos/.test(n) && (n.startsWith(alvo) || alvo.startsWith(n)); });
+  if (achou) return achou.id;
+  const nums = pastas.map(p => parseInt(p.name, 10)).filter(n => !isNaN(n) && n > 0 && n < 90);
+  const prox = String((nums.length ? Math.max(...nums) : 0) + 1).padStart(2, '0');
+  return await garantirPastaOneDrive(token, driveId, mesId, prox + ' - ' + String(banco).trim());
+}
+async function finMoverDocConferidoParaMovimento(tabela, reg) {
+  try {
+    const url = reg && reg.ComprovanteUrl;
+    const dataPag = reg && (reg.DataPagamento || '');
+    const banco = reg && (reg.Banco || reg.BancoPagamento || '');
+    if (!url || !dataPag || !banco || banco === 'N/A') return null;
+    const token = await getOneDriveToken();
+    if (!token) return null;
+    const H = { headers: { 'Authorization': 'Bearer ' + token } };
+    const ri = await fetch('https://graph.microsoft.com/v1.0/shares/' + _odEncodeSharingUrl(url) + '/driveItem?$select=id,name,parentReference,webUrl', H);
+    if (!ri.ok) { console.warn('[OD] Conferido: não achei o arquivo do link', ri.status); return null; }
+    const item = await ri.json();
+    const caminhoAtual = decodeURIComponent((item.parentReference && item.parentReference.path) || '');
+    const estaEmCP = /\/04 - Contas a Pagar(\/|$)/.test(caminhoAtual) || /Dados Operacionais\/(ContasPagar|Despesas)(\/|$)/.test(caminhoAtual);
+    if (!estaEmCP) return null; // já está no Movimento Mensal, ou é Prestação/Recibo — não mexe
+    const chave = odChaveEmpresaFin(reg.Empresa);
+    const raiz = await _resolverRaizMovimento(token, chave);
+    if (!raiz) return null;
+    const d = new Date(dataPag + 'T00:00:00');
+    if (isNaN(d.getTime())) return null;
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const mesId = await garantirPastaOneDrive(token, raiz.driveId, raiz.itemId, 'Ano ' + d.getFullYear() + '/' + mm + ' - ' + OD_MESES_EXTENSO[d.getMonth()] + ' ' + d.getFullYear());
+    if (!mesId) return null;
+    const bancoId = await _odPastaBancoNoMes(token, raiz.driveId, mesId, banco);
+    if (!bancoId) return null;
+    const driveId = (item.parentReference && item.parentReference.driveId) || raiz.driveId;
+    const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + driveId + '/items/' + item.id, {
+      method: 'PATCH',
+      headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentReference: { id: bancoId }, '@microsoft.graph.conflictBehavior': 'rename' }),
+    });
+    if (!resp.ok) { console.warn('[OD] Conferido: falha ao mover', resp.status, await resp.text().catch(() => '')); return null; }
+    const novo = await resp.json();
+    const novaUrl = novo.webUrl || url;
+    // Atualiza o link em TODO lançamento que apontava pro mesmo arquivo
+    for (const t of ['Despesas', 'ContasPagar']) {
+      const lista = await dbLerSeguro(t).catch(() => []);
+      for (const r of (lista || [])) {
+        if (r.ComprovanteUrl === url) await dbAtualizar(t, r.Id, { ComprovanteUrl: novaUrl, ComprovanteNome: novo.name || r.ComprovanteNome || '' });
+      }
+    }
+    return { url: novaUrl, nome: novo.name };
+  } catch (e) { console.warn('[OD] Conferido: erro ao mover para Movimento Mensal', e); return null; }
+}
+
 function odPastaPrestacaoMes() {
   return odPastaMesAtual(OD_FOLDERS.prestacao);
 }
@@ -80776,6 +80874,16 @@ async function finToggleConferido(tabela, id, estavaConferido) {
     : { Conferido: true, ConferidoPor: (window._currentUser && window._currentUser.name) || '', ConferidoEm: new Date().toISOString() };
   await dbAtualizar(tabela, id, campos);
   showToast(estavaConferido ? '↩️ Conferência desfeita.' : '✅ Marcado como conferido.');
+  if (!estavaConferido && (tabela === 'Despesas' || tabela === 'ContasPagar')) {
+    try {
+      const lista = await dbLerSeguro(tabela);
+      const reg = (lista || []).find(r => r.Id === id);
+      if (reg && (tabela === 'Despesas' || reg.Status === 'Pago')) {
+        const mov = await finMoverDocConferidoParaMovimento(tabela, reg);
+        if (mov) showToast('📁 Documento movido para o Movimento Mensal (' + (reg.Banco || reg.BancoPagamento) + ').');
+      }
+    } catch (e) { console.warn('[Conferido] mover documento', e); }
+  }
   if (tabela === 'Despesas' && typeof carregarDespesas === 'function') carregarDespesas();
   else if (tabela === 'Receitas' && typeof carregarReceitas === 'function') carregarReceitas();
 }
@@ -80930,7 +81038,16 @@ async function rdMarcarConferidosSelecionados() {
     await dbAtualizar('Despesas', id, { Conferido: true, ConferidoPor: (window._currentUser && window._currentUser.name) || '', ConferidoEm: new Date().toISOString() });
   }
   window._rdSelecionados = new Set();
-  showToast(`✅ ${ids.length} despesa(s) marcada(s) como conferida(s).`);
+  showToast(`✅ ${ids.length} despesa(s) marcada(s) como conferida(s). Movendo documentos para o Movimento Mensal...`);
+  let movidos = 0;
+  try {
+    const lista = await dbLerSeguro('Despesas');
+    for (const id of ids) {
+      const reg = (lista || []).find(r => r.Id === id);
+      if (reg && await finMoverDocConferidoParaMovimento('Despesas', reg)) movidos++;
+    }
+  } catch (e) { console.warn('[Conferido] mover em lote', e); }
+  if (movidos) showToast(`📁 ${movidos} documento(s) movido(s) para o Movimento Mensal.`);
   carregarDespesas();
 }
 function finSugerirCategoria(texto, prefixo) {
