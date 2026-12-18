@@ -11933,7 +11933,7 @@ async function _salvarContaPagarInterno(enviarFinanceiro=false) {
       let usouCompartilhado = false;
       for (let idx = 0; idx < parcelasComprovante.length; idx++) {
         const p = parcelasComprovante[idx];
-        const pastaDestino = odPastaMesDe(OD_FOLDERS.contasPagar, p.vencimento);
+        const pastaDestino = odPastaContasPagarEmpresa(empresa, p.vencimento);
         if (p.comprovanteId && p.comprovanteDriveId) {
           // Boleto próprio desta parcela — move pra pasta do vencimento dela.
           const nomeDesejadoP = financeiroGerarNomeComprovante(p.vencimento, p.valor, fornecedor, p.comprovanteNome);
@@ -11958,7 +11958,7 @@ async function _salvarContaPagarInterno(enviarFinanceiro=false) {
     } else if (window._pagComprovanteId && window._pagComprovanteDriveId) {
       const dataRef = vencimento || '';
       const nomeDesejado = financeiroGerarNomeComprovante(dataRef, valor, fornecedor, comprovanteNomeFinal);
-      const pastaDestino = odPastaMesDe(OD_FOLDERS.contasPagar, dataRef);
+      const pastaDestino = odPastaContasPagarEmpresa(empresa, dataRef);
       const movido = await moverArquivoOneDrive(window._pagComprovanteDriveId, window._pagComprovanteId, pastaDestino, nomeDesejado);
       if (movido) { comprovanteUrlFinal = movido.url || comprovanteUrlFinal; comprovanteNomeFinal = movido.nome || comprovanteNomeFinal; }
     }
@@ -24965,11 +24965,8 @@ const PROJETOS_ENERGISA_CONTRATOS = [
   // pronto:false = aparece na grade como "🚧 Em construção", mesmo padrão
   // já usado pros contratos sem módulo próprio ainda.
   { chave: 'clm109803', numero: 'CLM 109803 / 2027000601', titulo: 'Afugentamento e Resgate de Fauna — Supressão de Vegetação (LDAT)', pronto: true },
-  // Proposta comercial aceita (14/12/2026) — Supressão Vegetal na LDAT 69 kV
-  // PV1 / Guaporé, medida em 2 BMs (BM 01 mobilização + supressão, BM 02
-  // desmobilização/limpeza da faixa). Valores ficam SÓ nas medições salvas no
-  // OneDrive (repositório do APP é público — nada de valor aqui no código).
-  { chave: 'prop056', numero: 'Proposta 056/2026', titulo: 'Supressão Vegetal — LDAT 69 kV PV1 / Guaporé', pronto: true },
+  // Proposta 056/2026 (Supressão Vegetal LDAT 69 kV PV1 / Guaporé) removida
+  // em 17/12/2026 a pedido do Tiago — saiu da aba Energisa (ERO).
 ];
 /* -- Dados de identificação das PROPOSTAS tratadas como contrato na aba
    Energisa (sem valores). Entram em CONTRATOS_ENERGISA_DADOS só se o
@@ -24978,17 +24975,8 @@ const PROJETOS_ENERGISA_CONTRATOS = [
    contratante/contratada). rotuloNumero/rotuloEscopo trocam "Contrato"/
    "Anexo 07 do Contrato" pelo texto da proposta no PDF do BM. -- */
 const PROJETOS_ENERGISA_PROPOSTAS_INFO = {
-  prop056: {
-    numero: 'Proposta 056/2026', rotuloNumero: 'Proposta comercial', rotuloEscopo: 'Conforme Proposta Comercial 056/2026',
-    objeto: 'Supressão vegetal no empreendimento LDAT 69 kV PV1 / Guaporé, conforme Proposta Comercial 056/2026, medida em 2 boletins: BM 01 – Mobilização e supressão vegetal (75%) e BM 02 – Desmobilização, limpeza e organização da faixa (25%).',
-    empreendimento: 'LDAT 69 kV PV1 / Guaporé',
-    contratante: { nome: 'Energisa Rondônia – Distribuidora de Energia S.A.' },
-    contratada: { nome: 'Expedian Soluções Ambientais Ltda' },
-    bms: [
-      { n: '01', etapa: 'Mobilização e supressão vegetal', pct: 75 },
-      { n: '02', etapa: 'Desmobilização, limpeza e organização da faixa', pct: 25 },
-    ],
-  },
+  // vazio: a Proposta 056/2026 foi excluída em 17/12/2026. Para incluir uma
+  // proposta nova como projeto, seguir o mesmo formato (numero, objeto, bms...).
 };
 function _garantirPropostasEnergisa() {
   try {
@@ -72982,6 +72970,72 @@ function odPastaMesDe(pastaBase, dataISO) {
   return pastaBase + '/' + d.getFullYear() + '-' + mes;
 }
 
+/* -- 18/12/2026 (pedido Tiago): os boletos/NF de Contas a Pagar passam a ser
+   arquivados direto na pasta financeira da empresa do lançamento, no mês do
+   VENCIMENTO: "<empresa> › 02 - Financeiro › 04 - Contas a Pagar › Ano AAAA ›
+   MM - Mês AAAA". O caminho vem marcado com o prefixo "@FIN:<chave>|" e é
+   resolvido por _resolverRaizFinanceiroCP (irmã da pasta "APP Expedian" no
+   mesmo OneDrive). Se o usuário não tiver acesso à pasta financeira, mover/
+   copiar devolve null e o arquivo continua onde foi enviado (comportamento
+   antigo) — nada se perde. -- */
+const OD_FIN_EMPRESAS = {
+  EXPEDIAN: { sobe: 1, caminho: '02 - Financeiro/04 - Contas a Pagar' },
+  TL3:      { sobe: 2, caminho: '02 - TL3 ENGENHARIA/02 - Financeiro/04 - Contas a Pagar' },
+  EXPBR:    { sobe: 2, caminho: '03 - EXP BRASIL/02 - Financeiro/04 - Contas a Pagar' },
+};
+const OD_MESES_EXTENSO = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+function odChaveEmpresaFin(empresa) {
+  const e = String(empresa || '').toUpperCase();
+  if (e.includes('TL3')) return 'TL3';
+  if (e.includes('EXP BRASIL') || e.includes('EXPBRASIL') || e.includes('EXP-BRASIL')) return 'EXPBR';
+  return 'EXPEDIAN';
+}
+function odPastaContasPagarEmpresa(empresa, dataISO) {
+  let d = dataISO ? new Date(dataISO + 'T00:00:00') : new Date();
+  if (isNaN(d.getTime())) d = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const sub = 'Ano ' + d.getFullYear() + '/' + mm + ' - ' + OD_MESES_EXTENSO[d.getMonth()] + ' ' + d.getFullYear();
+  return '@FIN:' + odChaveEmpresaFin(empresa) + '|' + sub;
+}
+let _odFinRaizCache = {};
+async function _resolverRaizFinanceiroCP(token, chave) {
+  if (_odFinRaizCache[chave]) return _odFinRaizCache[chave];
+  const cfg = OD_FIN_EMPRESAS[chave] || OD_FIN_EMPRESAS.EXPEDIAN;
+  try {
+    const central = await resolverPastaAppExpedian(token);
+    if (!central) return null;
+    const H = { headers: { 'Authorization': 'Bearer ' + token } };
+    const base = 'https://graph.microsoft.com/v1.0/drives/' + central.driveId + '/items/';
+    let atual = central.itemId;
+    for (let i = 0; i < cfg.sobe; i++) {
+      const r = await fetch(base + atual + '?$select=id,parentReference', H);
+      if (!r.ok) { console.warn('[OD] Sem acesso à pasta acima de APP Expedian', r.status); return null; }
+      const j = await r.json();
+      atual = j.parentReference && j.parentReference.id;
+      if (!atual) return null;
+    }
+    const caminho = cfg.caminho.split('/').map(encodeURIComponent).join('/');
+    const r2 = await fetch(base + atual + ':/' + caminho + '?$select=id', H);
+    if (!r2.ok) { console.warn('[OD] Pasta financeira não encontrada para', chave, r2.status); return null; }
+    const j2 = await r2.json();
+    _odFinRaizCache[chave] = { driveId: central.driveId, itemId: j2.id };
+    return _odFinRaizCache[chave];
+  } catch (e) { console.warn('[OD] Erro ao resolver pasta financeira', e); return null; }
+}
+async function _odDestinoParaMover(token, pastaBaseDestino) {
+  if (String(pastaBaseDestino).startsWith('@FIN:')) {
+    const resto = pastaBaseDestino.slice(5);
+    const k = resto.split('|')[0], sub = resto.slice(k.length + 1);
+    const raiz = await _resolverRaizFinanceiroCP(token, k);
+    if (!raiz) return null;
+    const id = await garantirPastaOneDrive(token, raiz.driveId, raiz.itemId, sub);
+    return id ? id : null;
+  }
+  const raiz = await _resolverRaizPara(pastaBaseDestino, false, token);
+  if (!raiz) return null;
+  return await garantirPastaOneDrive(token, raiz.driveId, raiz.itemId, pastaBaseDestino);
+}
+
 function odPastaPrestacaoMes() {
   return odPastaMesAtual(OD_FOLDERS.prestacao);
 }
@@ -73129,9 +73183,7 @@ async function moverArquivoOneDrive(driveId, itemId, pastaBaseDestino, novoNome)
   try {
     const token = await getOneDriveToken();
     if (!token) return null;
-    const raiz = await _resolverRaizPara(pastaBaseDestino, false, token);
-    if (!raiz) return null;
-    const destId = await garantirPastaOneDrive(token, raiz.driveId, raiz.itemId, pastaBaseDestino);
+    const destId = await _odDestinoParaMover(token, pastaBaseDestino);
     if (!destId) return null;
     const body = { parentReference: { id: destId }, '@microsoft.graph.conflictBehavior': 'rename' };
     if (novoNome) body.name = novoNome;
@@ -73163,14 +73215,12 @@ async function copiarArquivoOneDrivePara(driveId, itemId, pastaBaseDestino, novo
   try {
     const token = await getOneDriveToken();
     if (!token) return null;
-    const raiz = await _resolverRaizPara(pastaBaseDestino, false, token);
-    if (!raiz) return null;
-    const destId = await garantirPastaOneDrive(token, raiz.driveId, raiz.itemId, pastaBaseDestino);
+    const destId = await _odDestinoParaMover(token, pastaBaseDestino);
     if (!destId) return null;
     const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + driveId + '/items/' + itemId + '/copy', {
       method: 'POST',
       headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ parentReference: { driveId: raiz.driveId, id: destId }, name: novoNome, '@microsoft.graph.conflictBehavior': 'rename' }),
+      body: JSON.stringify({ parentReference: { driveId: driveId, id: destId }, name: novoNome, '@microsoft.graph.conflictBehavior': 'rename' }),
     });
     if (resp.status !== 202) { console.warn('[OD] Falha ao iniciar cópia do comprovante', resp.status, await resp.text().catch(() => '')); return null; }
     const monitorUrl = resp.headers.get('Location');
@@ -73181,12 +73231,12 @@ async function copiarArquivoOneDrivePara(driveId, itemId, pastaBaseDestino, novo
       if (!statusResp || !statusResp.ok) continue;
       const statusData = await statusResp.json().catch(() => null);
       if (statusData && statusData.status === 'completed' && statusData.resourceId) {
-        const itemResp = await fetch('https://graph.microsoft.com/v1.0/drives/' + raiz.driveId + '/items/' + statusData.resourceId, {
+        const itemResp = await fetch('https://graph.microsoft.com/v1.0/drives/' + driveId + '/items/' + statusData.resourceId, {
           headers: { 'Authorization': 'Bearer ' + token },
         });
         if (itemResp.ok) {
           const item = await itemResp.json();
-          return { url: item.webUrl || null, nome: item.name || novoNome, id: item.id, driveId: raiz.driveId };
+          return { url: item.webUrl || null, nome: item.name || novoNome, id: item.id, driveId: driveId };
         }
         return null;
       }
