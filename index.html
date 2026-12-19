@@ -78867,7 +78867,44 @@ const PLAN_SYNC = {
   },
   tabelas: ['Despesas', 'ContasPagar', 'Receitas']
 };
-const _plan = { item: null, rodando: false, pendente: false, timer: null };
+const _plan = { item: null, rodando: false, pendente: false, timer: null, derivaEm: {} };
+/* == Conferência de "deriva" planilha × APP (pedido Tiago 19/12/2026: "tudo
+   que for editado no APP, excluído ou inserido deve ser sincronizado com a
+   planilha"). Até aqui a sync só regravava a linha quando o lançamento MUDAVA
+   no APP (hash). Se alguém editasse a célula direto na planilha, ela ficava
+   diferente do APP para sempre. Agora, no máximo 1x por hora (e sempre na sync
+   manual), a sync lê o conteúdo das linhas do APP e regrava as que não batem
+   mais com o APP — o APP é a fonte oficial. Só olha as colunas que o APP
+   escreve (fórmulas da planilha nunca são tocadas). Limite de 150 linhas por
+   rodada pra não travar; o resto vai nas rodadas seguintes. -- */
+const PLAN_DERIVA_INTERVALO_MS = 60 * 60 * 1000;
+function _planNormCel(v) {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'number') return String(Math.round(v * 100) / 100);
+  const s = String(v).trim();
+  if (/^-?\d+(\.\d+)?$/.test(s)) return String(Math.round(Number(s) * 100) / 100);
+  return s;
+}
+async function _planLerLinhasConteudo(token, sessao, item, aba, colIni, colFim, ultimaLinha) {
+  const out = new Map();
+  for (let ini = 3; ini <= ultimaLinha; ini += 1000) {
+    const fim = Math.min(ultimaLinha, ini + 999);
+    const r = await _planFetch(token, sessao, _planUrlAba(item, aba, `${colIni}${ini}:${colFim}${fim}`) + '?$select=values');
+    if (!r.ok) throw new Error('falha ao ler conteúdo de ' + aba + ' (' + r.status + ')');
+    ((await r.json()).values || []).forEach((linha, k) => out.set(ini + k, linha));
+  }
+  return out;
+}
+function _planLinhaDivergente(celulas, linhaValores, colIni) {
+  if (!linhaValores) return false;
+  const base = _planCol(colIni);
+  for (const L of Object.keys(celulas)) {
+    const v = linhaValores[_planCol(L) - base];
+    if (_planNormCel(v) !== _planNormCel(celulas[L])) return true;
+  }
+  return false;
+}
+
 // Contas do tipo "Aplicação" da aba _Listas da planilha (fallback se o cadastro de Bancos do APP ainda não carregou)
 const _PLAN_CONTAS_APLICACAO = {
   'Expedian': ['Sicoob 5024 - Investimentos', 'Sicoob 5024 - Conta Capital', 'Sicoob 3325 - Icatu', 'Stone - Investimentos'],
@@ -79183,10 +79220,20 @@ async function _planSincronizarAba(token, sessao, item, cfg, desejadas, res) {
   let ultima = 2;
   colB.forEach((v, i) => { if (i >= 2 && v !== '' && v != null) ultima = i + 1; });
   for (const { linha } of existentes.values()) ultima = Math.max(ultima, linha);
+  // deriva: lê o conteúdo das linhas do APP (no máx. 1x/hora ou na sync manual)
+  let conteudo = null, derivaQtd = 0;
+  if (res.manualDeriva || !_plan.derivaEm[aba] || (Date.now() - _plan.derivaEm[aba]) > PLAN_DERIVA_INTERVALO_MS) {
+    let ultLinhaChave = 2; for (const { linha } of existentes.values()) ultLinhaChave = Math.max(ultLinhaChave, linha);
+    try { conteudo = await _planLerLinhasConteudo(token, sessao, item, aba, 'B', idCol, ultLinhaChave); _plan.derivaEm[aba] = Date.now(); }
+    catch (e) { console.warn('[Planilha] conferência de deriva falhou em', aba, e); conteudo = null; }
+  }
   for (const [chave, celulas] of desejadas) {
     const h = _planHash(celulas), ex = existentes.get(chave);
     existentes.delete(chave);
-    if (ex && ex.hash === h) continue;
+    if (ex && ex.hash === h) {
+      if (!conteudo || derivaQtd >= 150 || !_planLinhaDivergente(celulas, conteudo.get(ex.linha), 'B')) continue;
+      derivaQtd++; res.corrigidasDeriva = (res.corrigidasDeriva || 0) + 1; // editada direto na planilha → volta ao que está no APP
+    }
     if (!ex && /^(DH|CPH)-/.test(chave)) continue; // histórico de Saídas: só atualiza linha já vinculada
     // Receita histórica (RH-) sem linha vinculada: antes de criar linha nova,
     // procura a linha manual equivalente (mesma data, valor e NF) e só grava a
@@ -79228,6 +79275,20 @@ async function _planSincronizarAba(token, sessao, item, cfg, desejadas, res) {
     ex ? res.atualizadas++ : res.novas++;
   }
   // lançamentos que sumiram do APP: limpa só as linhas escritas pelo APP
+  // Trava de segurança (19/12/2026): receita histórica (RH-) só é limpa
+  // quando o histórico está sendo espelhado; e se a rodada for limpar
+  // linhas demais de uma vez (sinal de tabela que não carregou inteira, e
+  // não de exclusões reais), não limpa nada e avisa — exclusão em massa de
+  // verdade é rara e pode ser feita com a sync manual depois de conferir.
+  if (aba === PLAN_SYNC.abas.receitas.nome && !_plan.receitasTodas) {
+    for (const k of Array.from(existentes.keys())) if (/^RH-/.test(k)) existentes.delete(k);
+  }
+  const _totalChaves = existentes.size + desejadas.size;
+  if (existentes.size > 25 && existentes.size > _totalChaves * 0.05 && !res.forcarLimpeza) {
+    res.divergencia = (res.divergencia ? res.divergencia + ' · ' : '') + aba + ': ' + existentes.size + ' linha(s) seriam apagadas de uma vez — limpeza suspensa por segurança (confira se o APP carregou tudo)';
+    console.warn('[Planilha] limpeza em massa suspensa em', aba, existentes.size);
+    return;
+  }
   for (const [, ex] of existentes) {
     const vazio = {}; cfg.limpar.forEach(c => { vazio[c] = ''; }); vazio[idCol] = '';
     await _planEscreverLinha(token, sessao, item, aba, ex.linha, vazio, idCol);
@@ -79299,8 +79360,15 @@ async function _planGarantirListas(token, sessao, item) {
 const PLAN_RECONC_RECEITAS = {} /* conteúdo em db/DadosProtegidosDiretoria.json — carregado após o login (carregarDadosProtegidos) */;
 async function _planReconciliarReceitas(token, sessao, item, res) {
   const cfg = PLAN_SYNC.abas.receitas, aba = cfg.nome, R = PLAN_RECONC_RECEITAS;
-  if (!R || !R.marca) return false; // dados da reconciliação não carregados — não espelha o histórico
+  // Correção 19/12/2026 (auditoria APP × planilha): antes, se os dados
+  // protegidos ainda não tinham carregado (sync roda 30 s após abrir; o
+  // carregamento pode demorar/falhar), esta função devolvia false ANTES de
+  // olhar a marca BF2 — a sync então tratava as 227 receitas históricas (RH-)
+  // como "apagadas do APP" e LIMPAVA as linhas delas na planilha. Agora a
+  // marca já gravada na planilha basta: reconciliação feita = espelha tudo.
   const bf = await _planLerColuna(token, sessao, item, aba, 'BF');
+  if (/^reconc-receitas-/.test(String(bf[1] || ''))) return true;
+  if (!R || !R.marca) return false; // reconciliação ainda não feita e dados não carregados — não espelha o histórico
   if (String(bf[1] || '') === R.marca) return true;
   const ids = await _planLerColuna(token, sessao, item, aba, cfg.idCol);
   const colB = await _planLerColuna(token, sessao, item, aba, 'B');
@@ -79585,10 +79653,19 @@ async function _planSincronizarMedicoes(token, sessao, item, desejadas, res) {
   colB.forEach((v, i) => { if (i >= 2 && v !== '' && v != null) ultima = i + 1; });
   for (const { linha } of existentes.values()) ultima = Math.max(ultima, linha);
   const COLS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K'];
+  let conteudoM = null, derivaQtdM = 0;
+  if (res.manualDeriva || !_plan.derivaEm[aba] || (Date.now() - _plan.derivaEm[aba]) > PLAN_DERIVA_INTERVALO_MS) {
+    let ultM = 2; for (const { linha } of existentes.values()) ultM = Math.max(ultM, linha);
+    try { conteudoM = await _planLerLinhasConteudo(token, sessao, item, aba, 'A', 'K', ultM); _plan.derivaEm[aba] = Date.now(); }
+    catch (e) { console.warn('[Planilha] conferência de deriva falhou em', aba, e); conteudoM = null; }
+  }
   for (const [chave, celulas] of desejadas) {
     const h = _planHash(celulas), ex = existentes.get(chave);
     existentes.delete(chave);
-    if (ex && ex.hash === h) continue;
+    if (ex && ex.hash === h) {
+      if (!conteudoM || derivaQtdM >= 150 || !_planLinhaDivergente(celulas, conteudoM.get(ex.linha), 'A')) continue;
+      derivaQtdM++; res.corrigidasDeriva = (res.corrigidasDeriva || 0) + 1;
+    }
     const adotada = !ex && manualPorChave.has(chave);
     const linha = ex ? ex.linha : (adotada ? manualPorChave.get(chave) : ++ultima);
     const vals = COLS.map(L => Object.prototype.hasOwnProperty.call(celulas, L) ? celulas[L] : null);
@@ -79596,6 +79673,10 @@ async function _planSincronizarMedicoes(token, sessao, item, desejadas, res) {
     if (!w.ok) throw new Error('falha ao gravar 📐 Medição linha ' + linha + ' (' + w.status + ')');
     await _planFetch(token, sessao, _planUrlAba(item, aba, `${idCol}${linha}`), { method: 'PATCH', body: JSON.stringify({ values: [[chave + ' · ' + h]] }) });
     if (ex) res.atualizadas++; else if (adotada) res.adotadas = (res.adotadas || 0) + 1; else res.novas++;
+  }
+  if (existentes.size > 25 && existentes.size > (existentes.size + desejadas.size) * 0.05 && !res.forcarLimpeza) {
+    res.divergencia = (res.divergencia ? res.divergencia + ' · ' : '') + aba + ': ' + existentes.size + ' linha(s) seriam apagadas de uma vez — limpeza suspensa por segurança';
+    return;
   }
   for (const [, ex] of existentes) {
     const vazio = COLS.map(() => '');
@@ -79670,7 +79751,7 @@ async function planilhaSincronizar(manual) {
   if (!_planPodeRodar()) return null;
   if (_plan.rodando) { _plan.pendente = true; return null; }
   _plan.rodando = true;
-  const res = { novas: 0, atualizadas: 0, limpas: 0, erro: '' };
+  const res = { novas: 0, atualizadas: 0, limpas: 0, erro: '', forcarLimpeza: manual === 'limpar', manualDeriva: !!manual };
   let token = null, sessao = null, item = null;
   try {
     const [d, c, r] = await Promise.all([dbLerComEtag('Despesas', true), dbLerComEtag('ContasPagar', true), dbLerComEtag('Receitas', true)]);
@@ -79746,6 +79827,7 @@ async function planilhaSincronizar(manual) {
         _plan.ultimaDivergencia = '';
         if (mudou || manual) showSyncStatus('📊 Planilha financeira: ' + (mudou ? [res.novas && res.novas + ' nova(s)', res.atualizadas && res.atualizadas + ' atualizada(s)', res.limpas && res.limpas + ' removida(s)'].filter(Boolean).join(', ') : 'já estava em dia'), 'ok', 4000);
       }
+      if (res.corrigidasDeriva) showSyncStatus('🔁 ' + res.corrigidasDeriva + ' linha(s) da planilha estavam diferentes do APP (editadas direto na planilha) — voltaram ao que está no APP.', 'ok', 7000);
       if (res.formulasCorrigidas) showSyncStatus('🛠️ Corrigi ' + res.formulasCorrigidas + ' fórmula(s) de alcance fixo em 💸 Saídas (K1/T1) — agora somam a coluna inteira, sem risco de lançamento futuro cair fora da conta.', 'ok', 9000);
       if (res.corrigidasNA) showSyncStatus('🛠️ Corrigi ' + res.corrigidasNA + ' linha(s) de Centro de Custo Consolidado em 📐 Medição — Nº ajustado para "N/A" (BM não se aplica a Consolidado).', 'ok', 9000);
       if (res.colunaObsInserida) showSyncStatus('🛠️ Inseri a coluna "Observação" em 📐 Medição (logo após Descrição) — a partir de agora ela é preenchida automaticamente com as observações já registradas em cada BM.', 'ok', 9000);
@@ -79761,6 +79843,8 @@ function planilhaAgendarSync() {
   _plan.timer = setTimeout(() => planilhaSincronizar(false), 6000);
 }
 window.planilhaSincronizarAgora = () => planilhaSincronizar(true);
+// Só quando houver exclusão em massa de verdade (a trava suspende a limpeza): rodar no console.
+window.planilhaSincronizarComLimpeza = () => planilhaSincronizar('limpar');
 
 /* == RESUMO DE ANTECIPAÇÃO DE LUCROS PARA O SEGUNDO CÉREBRO ==
    Pedido 12/11/2026: "quero que meu controle de distribuição de lucros fique
