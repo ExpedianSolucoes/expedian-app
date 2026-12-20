@@ -1418,6 +1418,18 @@ function toggleNavGroup(groupId) {
 /* ===============================
    NAVIGATE
 =============================== */
+/* Atalho vindo do site (Acesso Restrito): ?ir=prestacao abre direto essa tela
+   depois do login (pedido 20/12/2026). Guardado em sessionStorage porque o
+   login Microsoft pode recarregar a página e perder o parâmetro. */
+const APP_ATALHOS_PERMITIDOS = ['prestacao', 'apr', 'minha_area', 'solicitacoes'];
+try {
+  const _ir = new URLSearchParams(location.search).get('ir');
+  if (_ir && APP_ATALHOS_PERMITIDOS.includes(_ir)) {
+    sessionStorage.setItem('expedian_ir', _ir);
+    history.replaceState(null, '', location.pathname + location.hash);
+  }
+} catch (e) {}
+
 function navigate(pageId) {
   // Ao entrar em Projetos vindo de OUTRA página (clique no menu), sempre
   // volta pro hub de linhas de projeto. Mas dezenas de funções internas do
@@ -34846,6 +34858,15 @@ function _applyLoginInterno(user) {
 
   // Registrar login/presença online
   registrarPresenca(user);
+
+  // Atalho do site: abre a tela pedida logo após o login
+  try {
+    const ir = sessionStorage.getItem('expedian_ir');
+    if (ir && APP_ATALHOS_PERMITIDOS.includes(ir)) {
+      sessionStorage.removeItem('expedian_ir');
+      setTimeout(() => navigate(ir), 300);
+    }
+  } catch (e) {}
 }
 
 /* ===============================
@@ -40070,7 +40091,7 @@ function meaStatusLicenca(vencimento) {
 function meaStatusBadge(tipo, status) {
   var map = {
     vistoria: { pendente: ['#dc3545','#fff5f5','❌ Pendente'], programada: ['#0d6efd','#e8f4fd','📅 Programada'], parcial: ['#fd7e14','#fff8f0','🔶 Parcial'], realizada: ['#28a745','#f0fff4','✅ Realizada'], nao_realizada: ['#dc3545','#fff5f5','🚫 Não Realizada'] },
-    rma:      { pendente: ['#dc3545','#fff5f5','❌ Pendente'], em_edicao: ['#0d6efd','#e8f4fd','🔷 Em Edição'], aguardando_revisao: ['#fd7e14','#fff8f0','🔶 Ag. Revisão'], pronto: ['#28a745','#f0fff4','✅ Pronto'], enviado_ero: ['#6f42c1','#f3eefc','📤 Enviado a ERO'] },
+    rma:      { pendente: ['#dc3545','#fff5f5','❌ Pendente'], em_edicao: ['#0d6efd','#e8f4fd','🔷 Em Edição'], aguardando_revisao: ['#fd7e14','#fff8f0','🔶 Ag. Análise'], pronto: ['#28a745','#f0fff4','✅ Pronto'], enviado_ero: ['#6f42c1','#f3eefc','📤 Enviado a ERO'] },
     padrao:   { pendente: ['#dc3545','#fff5f5','❌ Pendente'], agendado: ['#fd7e14','#fff8f0','🔶 Agendado'], realizado: ['#28a745','#f0fff4','✅ Realizado'], na: ['#999','#f4f4f4','➖ N/A'] },
   };
   var m = (map[tipo] || map.padrao)[status] || map.padrao.pendente;
@@ -40252,7 +40273,7 @@ function meaRenderizarKPIs() {
     mcTotalLinha(k.t, "meaFiltrarPorCard('todos')"),
     miniCard('#dc3545','Pendente', k.rmaPendente, '❌', "meaFiltrarPorCard('rma_pendente')", cardAtivo==='rma_pendente'),
     miniCard('#0d6efd','Em Edição', k.rmaEmEdicao, '🔷', "meaFiltrarPorCard('rma_em_edicao')", cardAtivo==='rma_em_edicao'),
-    miniCard('#fd7e14','Ag. Revisão', k.rmaAguardandoRevisao, '🔶', "meaFiltrarPorCard('rma_aguardando_revisao')", cardAtivo==='rma_aguardando_revisao'),
+    miniCard('#fd7e14','Ag. Análise', k.rmaAguardandoRevisao, '🔶', "meaFiltrarPorCard('rma_aguardando_revisao')", cardAtivo==='rma_aguardando_revisao'),
     miniCard('#28a745','Pronto', k.rmaPronto, '✅', "meaFiltrarPorCard('rma_pronto')", cardAtivo==='rma_pronto'),
     miniCard('#6f42c1','Enviado a ERO', k.rmaEnviadoEro, '📤', "meaFiltrarPorCard('rma_enviado_ero')", cardAtivo==='rma_enviado_ero'),
     mcPctLinha('Concluído', k.rmaPronto + k.rmaEnviadoEro, k.t),
@@ -40595,7 +40616,26 @@ function meaRmaStatusMudou() {
 // O revisor designado pode abrir o RMA enquanto ele está "Ag. Revisão", sem tirar a autoria de quem escreveu.
 function meaEhRevisorDaVez(reg, tec) {
   var r = reg.rma || {};
-  return r.status === 'aguardando_revisao' && !!r.revisor && meaMesmaPessoa(r.revisor, tec);
+  if (r.status !== 'aguardando_revisao' || !tec) return false;
+  // Pedido 20/12/2026: ao concluir a edição o RMA vai para análise com o revisor EM BRANCO —
+  // qualquer um de Tiago, Marcelo ou Luiz pode pegar; depois de pego, fica com quem pegou.
+  if (!r.revisor) return MEA_REVISORES_RMA.some(function (n) { return meaMesmaPessoa(n, tec); });
+  return meaMesmaPessoa(r.revisor, tec);
+}
+function meaEhRevisorRma(tec) { return MEA_REVISORES_RMA.some(function (n) { return meaMesmaPessoa(n, tec); }); }
+/* Etapas (subtemas) do RMA — pedido 20/12/2026:
+   edição (técnico) → concluir e enviar para análise (revisor em branco: Tiago, Marcelo ou Luiz)
+   → análise → pronto → enviado à ERO. */
+var MEA_RMA_ETAPAS = [
+  { id: 'edicao',   label: '✍️ Edição — técnico' },
+  { id: 'concluir', label: '📨 Concluir edição e enviar para análise' },
+  { id: 'analise',  label: '🔎 Análise — Tiago, Marcelo ou Luiz' },
+  { id: 'pronto',   label: '✅ Análise concluída — marcar como Pronto' },
+  { id: 'enviar',   label: '📤 Enviar à ERO' },
+];
+function meaRmaEtapaSugerida(reg) {
+  var st = (reg.rma || {}).status || 'pendente';
+  return st === 'aguardando_revisao' ? 'analise' : st === 'pronto' ? 'enviar' : 'edicao';
 }
 if (window._meaTemaEdicao === undefined) window._meaTemaEdicao = null;
 
@@ -40709,6 +40749,9 @@ function meaEditarTema(id) {
         temas.map(function (t) { return '<option value="' + t.id + '">' + t.label + '</option>'; }).join('') +
         (meaPodeGerenciar() ? '<option value="tudo">🗂️ Cadastro completo (todos os temas)</option>' : '') +
       '</select></div>' +
+      '<div class="form-group" id="mea-rma-etapa-wrap" style="display:none"><label>Etapa do RMA</label><select id="mea-rma-etapa" onchange="meaTemaAtualizarAviso(\'' + reg.id + '\')">' +
+        MEA_RMA_ETAPAS.map(function (e) { return '<option value="' + e.id + '"' + (e.id === meaRmaEtapaSugerida(reg) ? ' selected' : '') + '>' + e.label + '</option>'; }).join('') +
+      '</select></div>' +
       '<div class="form-group"><label>Técnico responsável</label><select id="mea-tema-tec" onchange="meaTemaAtualizarAviso(\'' + reg.id + '\')"' + (podeTrocarTec ? '' : ' disabled') + '>' + meaOptsTecnicos(eu) + '</select>' +
         (podeTrocarTec ? '' : '<div style="font-size:.66rem;color:var(--text-muted);margin-top:3px">Preenchido com o seu usuário.</div>') + '</div>' +
       '<div id="mea-tema-aviso" style="font-size:.78rem;margin:6px 0 12px"></div>' +
@@ -40725,7 +40768,12 @@ function meaTemaAtualizarAviso(id) {
   var tec = document.getElementById('mea-tema-tec').value;
   var el = document.getElementById('mea-tema-aviso'), btn = document.getElementById('mea-tema-btn');
   btn.disabled = false; btn.textContent = 'Continuar →';
+  var _ew = document.getElementById('mea-rma-etapa-wrap'); if (_ew) _ew.style.display = tema === 'rma' ? '' : 'none';
   if (!tema || tema === 'tudo') { el.innerHTML = ''; return; }
+  if (tema === 'rma') {
+    var etapa = (document.getElementById('mea-rma-etapa') || {}).value || 'edicao';
+    if (etapa !== 'edicao') { meaRmaAvisoEtapa(reg, etapa, tec, el, btn); return; }
+  }
   var info = meaTemaInfo(tema);
   var m = meaUltimoMov(reg, tema), resp = meaResponsavelAtivo(reg, tema);
   var h = [];
@@ -40739,8 +40787,66 @@ function meaTemaAtualizarAviso(id) {
   } else if (info && info.trava) {
     h.push('<div style="margin-top:6px;color:#1a7a3c">Ao salvar, <b>' + (tec ? meaNomeCurto(tec) : 'o técnico escolhido') + '</b> fica como responsável por este tema até ele ser concluído.</div>');
   }
-  if (tema === 'rma') h.push('<div style="margin-top:6px;color:var(--text-muted);font-size:.72rem">O responsável pela ART do período é definido pelo Nº (01–44 Luiz, 45–89 Tiago). Ao passar para Ag. Revisão, escolha o revisor: Tiago, Luiz ou Marcelo.</div>');
+  if (tema === 'rma') h.push('<div style="margin-top:6px;color:var(--text-muted);font-size:.72rem">O responsável pela ART do período é definido pelo Nº (01–44 Luiz, 45–89 Tiago). Terminou de escrever? Escolha a etapa "📨 Concluir edição e enviar para análise".</div>');
   el.innerHTML = h.join('');
+}
+// Aviso + botão das etapas do RMA que não são "Edição".
+function meaRmaAvisoEtapa(reg, etapa, tec, el, btn) {
+  var r = reg.rma || {}, st = r.status || 'pendente', ger = meaPodeGerenciar();
+  var stLbl = { pendente: '❌ Pendente', em_edicao: '🔷 Em Edição', aguardando_revisao: '🔶 Ag. Análise', pronto: '✅ Pronto', enviado_ero: '📤 Enviado à ERO' }[st] || st;
+  var h = ['<div style="color:var(--text-muted)">Situação atual: <b>' + stLbl + '</b>' + (r.tecnicoRma ? ' · escrito por ' + meaNomeCurto(r.tecnicoRma) : '') + (r.revisor ? ' · análise: ' + meaNomeCurto(r.revisor) : (st === 'aguardando_revisao' ? ' · análise: <i>em aberto</i>' : '')) + '</div>'];
+  var erro = '', texto = '';
+  var resp = meaResponsavelAtivo(reg, 'rma');
+  if (etapa === 'concluir') {
+    if (st !== 'em_edicao' && st !== 'pendente') erro = 'Este RMA não está em edição.';
+    else if (resp && tec && !meaMesmaPessoa(resp.tecnico, tec) && !ger) erro = 'Só ' + resp.tecnico + ' (quem está editando) pode concluir a edição.';
+    else { texto = 'O RMA vai para <b>Ag. Análise</b> com o revisor em branco — Tiago, Marcelo ou Luiz pega para analisar.'; btn.textContent = '📨 Enviar para análise'; }
+  } else if (etapa === 'analise') {
+    if (!meaEhRevisorRma(tec)) erro = 'A análise é feita por Tiago, Marcelo ou Luiz — escolha um deles como técnico.';
+    else if (st === 'pendente' || st === 'em_edicao') { if (ger) { texto = '⚠️ A edição ainda não foi concluída pelo técnico. Continuar mesmo assim coloca o RMA em análise com ' + meaNomeCurto(tec) + '.'; btn.textContent = 'Iniciar análise →'; } else erro = 'O técnico ainda não concluiu a edição.'; }
+    else if (st !== 'aguardando_revisao') erro = 'Este RMA já passou da análise (' + stLbl + ').';
+    else if (r.revisor && !meaMesmaPessoa(r.revisor, tec) && !ger) erro = 'Este RMA já está em análise com ' + r.revisor + '.';
+    else { texto = r.revisor && !meaMesmaPessoa(r.revisor, tec) ? 'A análise passa de ' + meaNomeCurto(r.revisor) + ' para <b>' + meaNomeCurto(tec) + '</b>.' : '<b>' + meaNomeCurto(tec) + '</b> fica como responsável pela análise. A autoria continua com quem escreveu.'; btn.textContent = 'Iniciar análise →'; }
+  } else if (etapa === 'pronto') {
+    if (st !== 'aguardando_revisao') erro = st === 'pronto' || st === 'enviado_ero' ? 'Este RMA já está ' + stLbl + '.' : 'O RMA precisa estar em análise antes de ficar pronto.';
+    else if (!meaEhRevisorRma(tec) && !ger) erro = 'Só quem analisa (Tiago, Marcelo ou Luiz) marca como pronto.';
+    else if (r.revisor && !meaMesmaPessoa(r.revisor, tec) && !ger) erro = 'A análise está com ' + r.revisor + '.';
+    else { texto = 'Marca o RMA como <b>✅ Pronto</b> (análise concluída por ' + meaNomeCurto(r.revisor || tec) + ').'; btn.textContent = '✅ Marcar como Pronto'; }
+  } else if (etapa === 'enviar') {
+    if (st === 'enviado_ero') erro = 'Este RMA já foi enviado à ERO.';
+    else if (st !== 'pronto') erro = 'Só RMA com status ✅ Pronto pode ser enviado à ERO.';
+    else if (!meaEhRevisorRma(tec) && !ger) erro = 'O envio à ERO é feito por Tiago, Marcelo ou Luiz.';
+    else { texto = 'Registra o envio do RMA à <b>ERO</b> hoje e encerra o tema neste semestre.'; btn.textContent = '📤 Registrar envio à ERO'; }
+  }
+  if (erro) { h.push('<div style="margin-top:8px;padding:10px 12px;border-radius:8px;background:#fdecea;color:#8a1f11;font-weight:600">🔒 ' + erro + '</div>'); btn.disabled = true; }
+  else if (texto) h.push('<div style="margin-top:8px;padding:10px 12px;border-radius:8px;background:#eef8ec;color:#1a5c37">' + texto + '</div>');
+  el.innerHTML = h.join('');
+}
+// Executa as etapas rápidas (concluir / pronto / enviar) sem abrir o formulário.
+async function meaRmaExecutarEtapa(reg, etapa, tec) {
+  var agora = new Date().toISOString(), hoje = agora.slice(0, 10), usu = (window._currentUser || {}).name || '';
+  reg.rma = reg.rma || {};
+  var r = reg.rma;
+  if (etapa === 'concluir') {
+    if (!r.tecnicoRma) r.tecnicoRma = ((reg.responsaveis || {}).rma || {}).tecnico || tec;
+    r.status = 'aguardando_revisao'; r.revisor = ''; r.dataRevisao = hoje; r.edicaoConcluidaEm = agora;
+  } else if (etapa === 'analise') {
+    if (r.status !== 'aguardando_revisao') { r.status = 'aguardando_revisao'; if (!r.dataRevisao) r.dataRevisao = hoje; }
+    r.revisor = tec; r.analiseIniciadaEm = agora;
+  } else if (etapa === 'pronto') {
+    if (!r.revisor) r.revisor = tec;
+    r.status = 'pronto'; r.analiseConcluidaEm = agora;
+  } else if (etapa === 'enviar') {
+    r.status = 'enviado_ero'; r.dataEnvioEro = hoje; r.enviadoEroPor = tec;
+  }
+  r.etapas = r.etapas || [];
+  r.etapas.push({ etapa: etapa, tecnico: tec, usuario: usu, data: agora });
+  reg.movimentos = reg.movimentos || {};
+  reg.movimentos.rma = { data: agora, tecnico: tec, usuario: usu };
+  if (meaTemaConcluido(reg, 'rma') && reg.responsaveis) delete reg.responsaveis.rma;
+  await meaSalvarRegistro(reg);
+  meaRenderizarLista(); meaRenderizarKPIs();
+  showToast({ concluir: '📨 RMA enviado para análise.', analise: '🔎 Análise iniciada por ' + meaNomeCurto(tec) + '.', pronto: '✅ RMA marcado como Pronto.', enviar: '📤 Envio à ERO registrado.' }[etapa]);
 }
 async function meaTemaContinuar(id) {
   var tema = document.getElementById('mea-tema-sel').value;
@@ -40754,6 +40860,18 @@ async function meaTemaContinuar(id) {
   } catch (e) {}
   var reg = MEA_DADOS.find(function (x) { return x.id === id; });
   if (!reg) { showToast('⚠️ Empreendimento não encontrado.'); return; }
+  if (tema === 'rma') {
+    var _etapa = (document.getElementById('mea-rma-etapa') || {}).value || 'edicao';
+    if (_etapa !== 'edicao') {
+      var _btn = document.getElementById('mea-tema-btn');
+      meaTemaAtualizarAviso(id);
+      if (_btn && _btn.disabled) { showToast('⚠️ Esta etapa não pode ser feita agora — veja o aviso.'); return; }
+      var _mm = document.getElementById('mea-tema-modal'); if (_mm) _mm.remove();
+      await meaRmaExecutarEtapa(reg, _etapa, tec);
+      if (_etapa === 'analise') { window._meaTemaEdicao = { tema: 'rma', tecnico: tec, id: id, revisor: true, transferir: false }; meaAbrirDetalhe(id); }
+      return;
+    }
+  }
   var resp = tema !== 'tudo' ? meaResponsavelAtivo(reg, tema) : null;
   var _ehRevisor = tema === 'rma' && meaEhRevisorDaVez(reg, tec);
   var _transferir = false;
@@ -40879,7 +40997,7 @@ function meaAbrirDetalhe(id) {
   set('mea-rma-tecart', r.tecnicoArt);
   set('mea-rma-tecrma', r.tecnicoRma);
   var _rev = document.getElementById('mea-rma-revisor');
-  if (_rev) _rev.innerHTML = '<option value="">Selecione o revisor...</option>' + MEA_REVISORES_RMA.map(function (n) { return '<option value="' + n + '"' + (r.revisor === n ? ' selected' : '') + '>' + n + '</option>'; }).join('');
+  if (_rev) _rev.innerHTML = '<option value="">— em aberto (Tiago, Marcelo ou Luiz) —</option>' + MEA_REVISORES_RMA.map(function (n) { return '<option value="' + n + '"' + (r.revisor === n ? ' selected' : '') + '>' + n + '</option>'; }).join('');
   set('mea-rma-datarev', r.dataRevisao);
   if (!r.tecnicoArt) set('mea-rma-tecart', meaArtPorNumero(reg.num));
   meaRmaStatusMudou();
@@ -41201,12 +41319,12 @@ async function meaSalvarDetalhe() {
   var tec2Compat = meaVistCombinado ? progCompatEscolha.eq2 : g('mea-vistoria-tec2');
   reg.vistoria = { status: meaVistStatus, statusLinha: meaVistStatusLinha, statusSubestacao: meaVistStatusSubestacao, progDataLinha: progDataLinha, progEquipeLinha1: progEquipeLinha1, progEquipeLinha2: progEquipeLinha2, progDataSubestacao: progDataSubestacao, progEquipeSubestacao1: progEquipeSubestacao1, progEquipeSubestacao2: progEquipeSubestacao2, dataProgramada: dataProgCompat, responsavelProgramado: respProg1Compat, responsavelProgramado2: respProg2Compat, data: dataCompat, tecnico1: tec1Compat, tecnico2: tec2Compat, motivo: g('mea-vistoria-motivo'), lss: (reg.vistoria && reg.vistoria.lss) || { status: '', obs: '' }, pernoite: (reg.vistoria && reg.vistoria.pernoite) || '', lssNumero: (reg.vistoria && reg.vistoria.lssNumero) || '', observacao: (reg.vistoria && reg.vistoria.observacao) || '', ordemRoteiro: (reg.vistoria && reg.vistoria.ordemRoteiro != null) ? reg.vistoria.ordemRoteiro : null, fotosEnviadas: (reg.vistoria && reg.vistoria.fotosEnviadas) || 0, fotosEnviadasSubestacao: (reg.vistoria && reg.vistoria.fotosEnviadasSubestacao) || 0, fotosEnviadasLinha: (reg.vistoria && reg.vistoria.fotosEnviadasLinha) || 0 };
   var _rmaSt = g('mea-rma-status'), _rmaRev = g('mea-rma-revisor');
-  if (_rmaSt === 'aguardando_revisao' && !_rmaRev) { showToast('⚠️ RMA aguardando revisão: escolha o revisor (Tiago, Luiz ou Marcelo).'); return; }
   if ((_rmaSt === 'em_edicao' || _rmaSt === 'aguardando_revisao') && !g('mea-rma-tecrma')) { showToast('⚠️ Informe quem escreveu o RMA.'); return; }
   var _rmaDataRev = g('mea-rma-datarev') || (_rmaSt === 'aguardando_revisao' && !(reg.rma && reg.rma.status === 'aguardando_revisao') ? new Date().toISOString().slice(0, 10) : '');
   reg.rma = { necessario: g('mea-rma-necessario'), status: _rmaSt, art: g('mea-rma-art'), tecnicoArt: g('mea-rma-tecart'), tecnicoRma: g('mea-rma-tecrma'),
     revisor: (_rmaSt === 'aguardando_revisao' || _rmaSt === 'pronto' || _rmaSt === 'enviado_ero') ? _rmaRev : '', dataRevisao: (_rmaSt === 'aguardando_revisao' || _rmaSt === 'pronto' || _rmaSt === 'enviado_ero') ? _rmaDataRev : '',
-    historico: (reg.rma && reg.rma.historico) || [] };
+    historico: (reg.rma && reg.rma.historico) || [], etapas: (reg.rma && reg.rma.etapas) || [],
+    dataEnvioEro: (reg.rma && reg.rma.dataEnvioEro) || (_rmaSt === 'enviado_ero' ? new Date().toISOString().slice(0, 10) : ''), enviadoEroPor: (reg.rma && reg.rma.enviadoEroPor) || '' };
   var ruidoNecessario = g('mea-ruido-necessario');
   var ruidoPontos = ruidoNecessario === 'Sim' ? (window._meaPontosRuido || []).map(function(p){ return { data: p.data||'', status: p.status||'pendente' }; }) : [];
   var ultimoPontoComData = ruidoPontos.filter(function(p){ return p.data; }).sort(function(a,b){ return (a.data||'').localeCompare(b.data||''); }).pop();
@@ -41648,7 +41766,7 @@ function pageMonitoramentoAmbientalERO() {
           <div class="form-group"><label>Status</label>
             <select id="mea-rma-status" onchange="meaRmaStatusMudou()">
               <option value="pendente">❌ Pendente</option><option value="em_edicao">🔷 Em Edição</option>
-              <option value="aguardando_revisao">🔶 Ag. Revisão</option><option value="pronto">✅ Pronto</option>
+              <option value="aguardando_revisao">🔶 Ag. Análise</option><option value="pronto">✅ Pronto</option>
               <option value="enviado_ero">📤 Enviado a ERO</option>
             </select>
           </div>
@@ -41660,7 +41778,7 @@ function pageMonitoramentoAmbientalERO() {
             <div style="font-size:.64rem;color:var(--text-muted);margin-top:2px">Nº 01 a 44: Luiz Evaristo · Nº 45 a 89: Tiago Tavares</div></div>
         </div>
         <div class="form-row" id="mea-rma-revisao-row" style="display:none;background:#fff8f0;border-radius:10px;padding:8px 10px">
-          <div class="form-group"><label>🔎 Revisor</label><select id="mea-rma-revisor"></select></div>
+          <div class="form-group"><label>🔎 Revisor (em branco = Tiago, Marcelo ou Luiz pega)</label><select id="mea-rma-revisor"></select></div>
           <div class="form-group"><label>Enviado para revisão em</label><input type="date" id="mea-rma-datarev"></div>
         </div>
         <div id="mea-rma-historico"></div>
