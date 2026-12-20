@@ -12914,6 +12914,28 @@ async function carregarContasPagar() {
     // Lançamentos já pagos nunca aparecem nesta lista — assim que pagos, o
     // registro só existe em Despesas (pedido em 06/09/2026).
     items = items.filter(r=>r.Status!=='Pago');
+    // Pedido 20/12/2026: provisões de DAS (1 por NF) aparecem como 1 linha só
+    // por empresa+competência, com o rateio por NF/CC/BM em DivisaoCC.
+    {
+      const grupos = new Map(), resto = [];
+      items.forEach(r => {
+        if (r.Provisorio === true && r.Subcategoria === 'Simples Nacional') {
+          const k = (r.Empresa || '') + '|' + (r.CompetenciaDAS || '');
+          if (!grupos.has(k)) grupos.set(k, []);
+          grupos.get(k).push(r);
+        } else resto.push(r);
+      });
+      grupos.forEach((ps, k) => {
+        const comp = ps[0].CompetenciaDAS || '';
+        const divisao = ps.map(p => ({ cc: p.CentroCusto || '', medicao: p.NumMedicao || '', valor: Math.round((p.Valor || 0) * 100) / 100, nf: p.NumeroNFOrigem || '' }));
+        resto.push({ _dasGrupo: true, _dasIds: ps.map(p => p.Id), Id: 'das-' + k, Empresa: ps[0].Empresa, CompetenciaDAS: comp, Provisorio: true,
+          Fornecedor: 'DAS — Simples Nacional', Descricao: 'Estimativa do DAS · competência ' + comp.split('-').reverse().join('/') + ' · ' + ps.length + ' NF(s) — reconcilie com o valor real',
+          CentroCusto: Array.from(new Set(divisao.map(d => d.cc).filter(Boolean))).join(' + '), DivisaoCC: divisao,
+          Vencimento: ps.map(p => p.Vencimento || '').sort()[0] || '', Valor: Math.round(ps.reduce((s, p) => s + (p.Valor || 0), 0) * 100) / 100,
+          Status: ps[0].Status, Created: ps.map(p => p.Created || '').sort()[0], FormaPagamento: 'Boleto' });
+      });
+      items = resto;
+    }
 
     const pagGrupoOrdem = (r) => {
       const diff = pagDiffVencimento(r.Vencimento);
@@ -12959,6 +12981,19 @@ async function carregarContasPagar() {
               ? `<span style="cursor:pointer;text-decoration:underline;text-decoration-style:dotted" onclick="pagVerHistoricoCompra(${i.Id})" title="Ver histórico das demais parcelas deste lançamento">${i.FormaPagamento||''} · ${i.NumParcela||'?'}/${i.TotalParcelas||'?'}</span>`
               : `${i.FormaPagamento||''} · ${i.NumParcela||'?'}/${i.TotalParcelas||'?'}`)
           : (i.FormaPagamento||'—');
+        if (i._dasGrupo) return `<tr>
+          ${isDir?'<td></td>':''}
+          <td style="font-size:.75rem">${normalizarEmpresa(i.Empresa)||'—'}</td>
+          <td><strong>${i.Fornecedor}</strong><div style="font-size:.62rem;color:var(--amber);font-weight:700" title="Valor estimado pela alíquota — ainda não reconciliado com o DAS real">📐 Provisão consolidada</div></td>
+          <td style="font-size:.75rem;color:var(--text-muted)">${i.Created?new Date(i.Created).toLocaleDateString('pt-BR'):'—'}</td>
+          <td style="font-size:.78rem">${i.Descricao}</td>
+          <td style="font-size:.72rem;color:var(--text-muted)" title="${i.DivisaoCC.map(d=>'NF '+d.nf+' · '+d.cc+(d.medicao?' · BM '+d.medicao:'')+' · R$ '+d.valor.toLocaleString('pt-BR',{minimumFractionDigits:2})).join('\n').replace(/"/g,'&quot;')}">${ccResumo(i.CentroCusto)||'—'}<div style="color:var(--blue)">🧩 rateio por NF (${i.DivisaoCC.length})</div></td>
+          <td style="font-size:.72rem">Boleto</td>
+          <td style="font-size:.8rem">${i.Vencimento?new Date(i.Vencimento+'T00:00:00').toLocaleDateString('pt-BR'):'—'}</td>
+          <td><strong>R$ ${(i.Valor||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></td>
+          <td><span class="status-pill ${statusColor(i.Status)}">* ${finStatusLabel(i.Status)||'—'}</span></td>
+          <td style="padding:8px 10px">${isDir?`<button class="btn-primary" style="padding:2px 6px;font-size:.65rem" onclick="financeiroAbrirReconciliacaoDAS();setTimeout(()=>{const e=document.getElementById('dasr_empresa');if(e)e.value='${String(i.Empresa).replace(/'/g,"\\'")}';const c=document.getElementById('dasr_competencia');if(c)c.value='${i.CompetenciaDAS}';dasrSugerirVencimento();financeiroBuscarProvisoesDAS();},50)">🧮 Reconciliar DAS</button>`:''}</td>
+        </tr>`;
         const podeSelecionar = isDir && !!pagGrupoSelecao(i.Status);
         const marcado = podeSelecionar && window._pagSelecionados && window._pagSelecionados.has(i.Id);
         return `<tr>
@@ -13019,7 +13054,7 @@ function pagToggleItem(id, checked) {
 }
 function pagToggleTodos(checked) {
   if (!(window._pagSelecionados instanceof Set)) window._pagSelecionados = new Set();
-  const idsVisiveis = (window._pagFiltradas||[]).filter(r=>pagGrupoSelecao(r.Status)).map(r=>r.Id);
+  const idsVisiveis = (window._pagFiltradas||[]).filter(r=>!r._dasGrupo && pagGrupoSelecao(r.Status)).map(r=>r.Id);
   idsVisiveis.forEach(id => { if (checked) window._pagSelecionados.add(id); else window._pagSelecionados.delete(id); });
   document.querySelectorAll('.pag-chk-item').forEach(chk => { chk.checked = checked; });
   pagAtualizarBarraSelecao();
@@ -18739,16 +18774,21 @@ function financeiroAbrirReconciliacaoDAS() {
         <div style="font-weight:800;font-size:1rem">🧮 Reconciliar DAS do mês</div>
         <div style="cursor:pointer;font-size:1.1rem;color:var(--text-muted)" onclick="document.getElementById('fin-das-modal').remove()">✕</div>
       </div>
-      <div style="font-size:.78rem;color:var(--text-muted);margin-bottom:14px">Distribui o valor real do DAS pago entre as provisões de imposto das notas fiscais daquele mês de recebimento, proporcionalmente ao valor de cada nota.</div>
+      <div style="font-size:.78rem;color:var(--text-muted);margin-bottom:14px">Gera 1 único lançamento em Contas a Pagar com o valor real do DAS, rateado entre as notas fiscais recebidas no mês (Centro de Custo / BM de cada nota), proporcionalmente ao valor de cada uma.</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
         <select id="dasr_empresa" style="padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:.8rem">
           ${RD_EMPRESAS.map(e => `<option value="${e}" ${e === empresaAtiva ? 'selected' : ''}>${e}</option>`).join('')}
         </select>
-        <input type="month" id="dasr_competencia" value="${competenciaSugerida}" style="padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:.8rem">
+        <input type="month" id="dasr_competencia" value="${competenciaSugerida}" onchange="dasrSugerirVencimento()" style="padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:.8rem">
         <input type="text" inputmode="decimal" id="dasr_valor_real" placeholder="Valor real do DAS (R$)" oninput="rdFormatarMoedaInput(this)" style="padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:.8rem;flex:1;min-width:140px">
         <button class="btn-secondary" onclick="financeiroBuscarProvisoesDAS()">🔍 Buscar</button>
       </div>
       <div id="dasr_lista" style="margin-bottom:12px"></div>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:.8rem">
+        <label for="dasr_vencimento" style="font-weight:700">📅 Vencimento do DAS:</label>
+        <input type="date" id="dasr_vencimento" style="padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:.8rem">
+        <span style="font-size:.7rem;color:var(--text-muted)">(sugerido dia 20 do mês seguinte — ajuste se precisar)</span>
+      </div>
       <label style="display:flex;align-items:center;gap:6px;font-size:.78rem;cursor:pointer;margin-bottom:10px">
         <input type="checkbox" id="dasr_marcar_pago" style="width:auto" onchange="document.getElementById('dasr_pagamento_campos').style.display=this.checked?'grid':'none'">
         Já marcar como pago (informar banco e data)
@@ -18764,6 +18804,15 @@ function financeiroAbrirReconciliacaoDAS() {
       </div>
     </div>`;
   document.body.appendChild(modal);
+  dasrSugerirVencimento();
+}
+// Vencimento sugerido do DAS = dia 20 do mês seguinte à competência (pedido 20/12/2026).
+function dasrSugerirVencimento() {
+  const c = (document.getElementById('dasr_competencia') || {}).value || '';
+  const v = document.getElementById('dasr_vencimento');
+  if (!v || !/^\d{4}-\d{2}$/.test(c)) return;
+  const [a, m] = c.split('-').map(Number);
+  v.value = (m === 12 ? a + 1 : a) + '-' + String(m === 12 ? 1 : m + 1).padStart(2, '0') + '-20';
 }
 
 async function financeiroBuscarProvisoesDAS() {
@@ -18776,94 +18825,48 @@ async function financeiroBuscarProvisoesDAS() {
   const todas = await dbLerSeguro('ContasPagar').catch(() => []);
   const provisoes = (todas || []).filter(r => r.Empresa === empresa && r.CompetenciaDAS === competencia && r.Subcategoria === 'Simples Nacional' && r.Provisorio === true);
   window._dasrProvisoes = provisoes;
-  if (!provisoes.length) {
-    // Antes de desistir, checa se existem NFs recebidas nessa empresa/competência que
-    // nunca geraram a provisão automática (caso clássico: NF importada de planilha já
-    // como "Recebido" — a provisão só é criada no momento em que o STATUS muda pra
-    // Recebido dentro do app, então uma NF que já chegou importada como Recebido nunca
-    // passa por essa transição e fica sem provisão — bug reportado em 15/10/2026,
-    // "coloquei o valor do DAS... e não acontece nada, não localiza nada"). _gdDasrAchouFaltantes
-    // guarda o resultado da checagem pra financeiroGerarProvisoesRetroativasDAS não ter
-    // que refazer a busca.
-    const receitas = await dbLerSeguro('Receitas').catch(() => []);
-    const jaProvisionadas = new Set((todas || [])
-      .filter(r => r.Empresa === empresa && r.Subcategoria === 'Simples Nacional' && r.NFOrigemId != null)
-      .map(r => r.NFOrigemId));
-    // "N/A" como NumeroNF não é nota fiscal de verdade (lançamento sem NF real,
-    // ex: transferência/reembolso registrado como Receita) — não entra na base do
-    // DAS. Descoberto em 15/10/2026 comparando com o extrato do PGDAS-D: a soma das
-    // NFs com número real batia exatamente com a "Receita Bruta do PA - Caixa"
-    // declarada, e incluir os "N/A" distorcia o rateio.
-    // Pedido Tiago 26/10/2026 ("tbm nao conseguindo emitir os valores para
-    // pagamento de imposto da DAS de setembro"): essa competência já pode ter
-    // sido reconciliada ANTES (Provisorio virou false em
-    // financeiroConfirmarReconciliacaoDAS) — nesse caso os 2 checks abaixo
-    // (provisões em aberto / NFs nunca provisionadas) dão os 2 zero, e a
-    // mensagem genérica de "nada encontrado" é enganosa: os lançamentos JÁ
-    // EXISTEM em Contas a Pagar, só não apareceram aqui porque este modal só
-    // procura o que ainda está "Provisorio". Checa isso primeiro.
-    const jaReconciliadas = (todas || []).filter(r => r.Empresa === empresa && r.Subcategoria === 'Simples Nacional' && r.CompetenciaDAS === competencia && r.Provisorio === false);
-    if (jaReconciliadas.length) {
-      const somaReconciliada = jaReconciliadas.reduce((s, r) => s + (r.Valor || 0), 0);
-      const pagas = jaReconciliadas.filter(r => r.Status === 'Pago');
-      const pendentes = jaReconciliadas.filter(r => r.Status !== 'Pago');
-      const somaPendente = pendentes.reduce((s, r) => s + (r.Valor || 0), 0);
-      lista.innerHTML = `
-        <div style="background:#e6f5ed;border:1px solid var(--green-main);border-radius:10px;padding:10px 12px;font-size:.78rem;color:#1a5c37">
-          <strong>✅ ${competencia} já foi reconciliado</strong> — ${jaReconciliadas.length} lançamento(s) de DAS, totalizando <strong>${rdNumeroParaMoeda(somaReconciliada)}</strong>, já existem em Contas a Pagar (não precisa reconciliar de novo).
-          ${pendentes.length ? `<div style="margin-top:4px">⚠️ ${pendentes.length} ainda não ${pendentes.length===1?'foi':'foram'} paga(s) — ${rdNumeroParaMoeda(somaPendente)} em aberto${pagas.length?` (${pagas.length} já paga(s))`:''}.</div>` : `<div style="margin-top:4px">Todos já estão pagos.</div>`}
-          <div style="margin-top:8px"><button class="btn-primary" style="font-size:.76rem;padding:5px 10px" onclick="document.getElementById('fin-das-modal').remove();window._pagVindoDeDespesas=false;navigate('pagar');setTimeout(()=>{const f=document.getElementById('pag_filtro_fornecedor');if(f){f.value='DAS';carregarContasPagar();}},300)">💸 Ver em Contas a Pagar</button></div>
-        </div>`;
-      return;
-    }
-
-    const faltantes = (receitas || []).filter(r =>
-      r.Empresa === empresa && r.Status === 'Recebido' &&
-      (r.NumeroNF || '').trim() && (r.NumeroNF || '').trim().toUpperCase() !== 'N/A' &&
-      (r.DataRecebimento || '').slice(0, 7) === competencia && !jaProvisionadas.has(r.Id)
-    );
-    window._dasrFaltantes = faltantes;
-    if (faltantes.length) {
-      lista.innerHTML = `
-        <div style="background:#fef3c7;border:1px solid #fcd34d;border-radius:10px;padding:10px 12px;font-size:.78rem;color:#92400e">
-          <strong>⚠️ ${faltantes.length} NF(s) recebida(s) em ${competencia} nunca geraram a provisão de DAS</strong> — provavelmente porque entraram no sistema já como "Recebido" (ex: importação de planilha), e a provisão só é criada automaticamente no momento em que o status muda pra Recebido dentro do app.
-          <div style="margin-top:8px"><button class="btn-primary" style="font-size:.76rem;padding:5px 10px" onclick="financeiroGerarProvisoesRetroativasDAS()">⚙️ Gerar as ${faltantes.length} provisão(ões) que faltam</button></div>
-        </div>`;
-    } else {
-      lista.innerHTML = '<div style="font-size:.8rem;color:var(--text-muted);padding:8px 0">Nenhuma provisão de DAS encontrada — e também não há nenhuma NF recebida dessa empresa nessa competência. Confira se a empresa e o mês selecionados são os certos (competência = mês em que a NF foi RECEBIDA, não o mês de vencimento do DAS).</div>';
-    }
+  window._dasrFaltantes = [];
+  // Pedido Tiago 20/12/2026 ("vc joga em contas a pagar valor por valor de
+  // notas e deve ir o valor total consolidado com rateio por centro de custos
+  // de cada nota"): o rateio agora sai DIRETO das NFs recebidas no mês (não
+  // depende mais de existir uma provisão por nota em Contas a Pagar, então o
+  // botão "Incluir as NFs que faltam" — que criava 1 lançamento por nota —
+  // deixou de existir). Ao confirmar, nasce 1 único lançamento com o valor
+  // total e o DivisaoCC por NF/CC/BM; as provisões estimadas são apagadas.
+  const jaReconciliadas = (todas || []).filter(r => r.Empresa === empresa && r.Subcategoria === 'Simples Nacional' && r.CompetenciaDAS === competencia && r.Provisorio === false);
+  if (jaReconciliadas.length && !provisoes.length) {
+    const somaReconciliada = jaReconciliadas.reduce((s, r) => s + (r.Valor || 0), 0);
+    const pendentes = jaReconciliadas.filter(r => r.Status !== 'Pago');
+    lista.innerHTML = `
+      <div style="background:#e6f5ed;border:1px solid var(--green-main);border-radius:10px;padding:10px 12px;font-size:.78rem;color:#1a5c37">
+        <strong>✅ ${competencia.split('-').reverse().join('/')} já foi reconciliado</strong> — ${rdNumeroParaMoeda(somaReconciliada)} já está em Contas a Pagar${pendentes.length ? ` (${pendentes.length} em aberto)` : ' (pago)'}.
+        <div style="margin-top:8px"><button class="btn-primary" style="font-size:.76rem;padding:5px 10px" onclick="document.getElementById('fin-das-modal').remove();window._pagVindoDeDespesas=false;navigate('pagar');setTimeout(()=>{const f=document.getElementById('pag_filtro_fornecedor');if(f){f.value='DAS';carregarContasPagar();}},300)">💸 Ver em Contas a Pagar</button></div>
+      </div>`;
+    window._dasrNFs = [];
     return;
   }
-  const somaEstimada = provisoes.reduce((s, r) => s + (r.Valor || 0), 0);
-  // Pedido Tiago 17/12/2026 ("busca de novembro só aparece 3, mas foram
-  // recebidas bem mais notas"): mesmo havendo provisões, confere se TODAS as
-  // NFs recebidas na competência têm provisão — as que não têm (recebimento
-  // registrado em lote, importação, conciliação) ficavam de fora do rateio.
   const receitasT = await dbLerSeguro('Receitas').catch(() => []);
-  const jaProvT = new Set((todas || []).filter(r => r.Empresa === empresa && r.Subcategoria === 'Simples Nacional' && r.NFOrigemId != null).map(r => String(r.NFOrigemId)));
-  const faltantesT = (receitasT || []).filter(r => r.Empresa === empresa && r.Status === 'Recebido' &&
-    (r.NumeroNF || '').trim() && (r.NumeroNF || '').trim().toUpperCase() !== 'N/A' &&
-    (r.DataRecebimento || '').slice(0, 7) === competencia && !jaProvT.has(String(r.Id)));
-  window._dasrFaltantes = faltantesT;
   const nfsMes = (receitasT || []).filter(r => r.Empresa === empresa && r.Status === 'Recebido' && (r.NumeroNF || '').trim() && (r.NumeroNF || '').trim().toUpperCase() !== 'N/A' && (r.DataRecebimento || '').slice(0, 7) === competencia);
+  window._dasrNFs = nfsMes;
+  if (!nfsMes.length) {
+    lista.innerHTML = '<div style="font-size:.8rem;color:var(--text-muted);padding:8px 0">Nenhuma NF recebida dessa empresa nessa competência. Confira a empresa e o mês (competência = mês em que a NF foi RECEBIDA, não o mês de vencimento do DAS).</div>';
+    return;
+  }
   const brutoMes = nfsMes.reduce((s, r) => s + (Number(r.Valor) || 0), 0);
   const valorRealDig = rdMoedaParaNumero((document.getElementById('dasr_valor_real') || {}).value);
-  const avisoFalt = faltantesT.length ? `<div style="background:#fef3c7;border:1px solid #fcd34d;border-radius:10px;padding:10px 12px;font-size:.78rem;color:#92400e;margin-bottom:8px">
-      <strong>⚠️ ${faltantesT.length} de ${nfsMes.length} NF(s) recebida(s) em ${competencia.split('-').reverse().join('/')} ainda não têm provisão</strong> (${rdNumeroParaMoeda(faltantesT.reduce((s, r) => s + (Number(r.Valor) || 0), 0))}) — sem elas o rateio do DAS fica incompleto.
-      <div style="margin-top:4px;font-size:.72rem">${faltantesT.map(r => 'NF ' + r.NumeroNF).join(' · ')}</div>
-      <div style="margin-top:8px"><button class="btn-primary" style="font-size:.76rem;padding:5px 10px" onclick="financeiroGerarProvisoesRetroativasDAS()">⚙️ Incluir as ${faltantesT.length} NF(s) que faltam</button></div>
-    </div>` : '';
   const aliqEfetiva = (valorRealDig && brutoMes) ? (valorRealDig / brutoMes * 100) : 0;
-  const blocoAliq = aliqEfetiva ? `<div style="font-size:.74rem;background:var(--surface2);border-radius:8px;padding:8px 10px;margin-bottom:8px">📐 Receita bruta recebida no mês: <strong>${rdNumeroParaMoeda(brutoMes)}</strong> · alíquota efetiva deste DAS: <strong>${aliqEfetiva.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}%</strong>
+  const blocoAliq = aliqEfetiva ? `<div style="font-size:.74rem;background:var(--surface2);border-radius:8px;padding:8px 10px;margin-bottom:8px">📐 Alíquota efetiva deste DAS: <strong>${aliqEfetiva.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}%</strong>
       <button class="btn-secondary" style="font-size:.7rem;padding:3px 8px;margin-left:6px" onclick="financeiroSalvarAliquotaMes('${empresa}', '${competencia}', ${aliqEfetiva.toFixed(4)})">💾 Salvar como alíquota de ${competencia.split('-').reverse().join('/')}</button></div>` : '';
-  lista.innerHTML = avisoFalt + blocoAliq + `
-    <div style="font-size:.76rem;color:var(--text-muted);margin-bottom:6px">${provisoes.length} nota(s) com provisão — soma estimada: <strong>${rdNumeroParaMoeda(somaEstimada)}</strong></div>
-    <div style="display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto">
-      ${provisoes.map(r => `<div style="display:flex;justify-content:space-between;gap:8px;background:var(--surface2);padding:6px 10px;border-radius:8px;font-size:.78rem">
-        <span>🧾 NF ${r.NumeroNFOrigem || '—'} · ${ccResumo(r.CentroCusto) || '—'}</span>
-        <span style="font-weight:700">${rdNumeroParaMoeda(r.Valor || 0)}</span>
+  const rat = v => valorRealDig ? rdNumeroParaMoeda(Math.round(valorRealDig * (Number(v) || 0) / (brutoMes || 1) * 100) / 100) : '';
+  lista.innerHTML = blocoAliq + `
+    <div style="font-size:.76rem;color:var(--text-muted);margin-bottom:6px">${nfsMes.length} NF(s) recebida(s) em ${competencia.split('-').reverse().join('/')} — receita bruta <strong>${rdNumeroParaMoeda(brutoMes)}</strong>. Vai gerar <strong>1 único lançamento</strong> em Contas a Pagar, rateado por NF / Centro de Custo / BM:</div>
+    <div style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto">
+      ${nfsMes.map(r => `<div style="display:flex;justify-content:space-between;gap:8px;background:var(--surface2);padding:6px 10px;border-radius:8px;font-size:.78rem">
+        <span>🧾 NF ${r.NumeroNF} · ${ccResumo(r.CentroCusto) || '—'}${r.NumMedicao ? ' · BM ' + r.NumMedicao : ''}</span>
+        <span style="white-space:nowrap"><span style="color:var(--text-muted)">${rdNumeroParaMoeda(Number(r.Valor) || 0)}</span>${valorRealDig ? ` → <strong>${rat(r.Valor)}</strong>` : ''}</span>
       </div>`).join('')}
-    </div>`;
+    </div>
+    ${provisoes.length ? `<div style="font-size:.7rem;color:var(--text-muted);margin-top:6px">As ${provisoes.length} provisão(ões) estimada(s) desta competência serão substituídas pelo lançamento consolidado.</div>` : ''}`;
 }
 
 // -- Backfill: gera agora (de uma vez, pra todas as NFs achadas) a provisão de DAS
@@ -18916,8 +18919,8 @@ async function financeiroGerarProvisoesRetroativasDAS() {
    HistoricoConsolidacaoDAS, só pra auditoria (não aparece em nenhuma tela). -- */
 async function financeiroConfirmarReconciliacaoDAS() {
   const provisoes = window._dasrProvisoes || [];
-  if (!provisoes.length) { showToast('⚠️ Busque as provisões antes de confirmar.'); return; }
-  if ((window._dasrFaltantes || []).length && !confirm((window._dasrFaltantes || []).length + ' NF(s) recebida(s) neste mês ainda não têm provisão e vão ficar FORA do rateio do DAS.\n\nClique em "Incluir as NFs que faltam" antes, ou OK para continuar assim mesmo.')) return;
+  const nfs = window._dasrNFs || [];
+  if (!nfs.length) { showToast('⚠️ Clique em Buscar antes de confirmar.'); return; }
   const valorReal = rdMoedaParaNumero((document.getElementById('dasr_valor_real')||{}).value);
   if (!valorReal) { showToast('⚠️ Informe o valor real do DAS pago.'); return; }
   const marcarPago = (document.getElementById('dasr_marcar_pago')||{}).checked;
@@ -18927,16 +18930,22 @@ async function financeiroConfirmarReconciliacaoDAS() {
 
   const empresa = (document.getElementById('dasr_empresa')||{}).value;
   const competencia = (document.getElementById('dasr_competencia')||{}).value;
-  const somaEstimada = provisoes.reduce((s, r) => s + (r.Valor || 0), 0);
+  const somaBruta = nfs.reduce((s, r) => s + (Number(r.Valor) || 0), 0);
   showToast('💾 Consolidando...');
 
   const divisaoMap = new Map();
   const historico = [];
-  for (const r of provisoes) {
-    const proporcao = somaEstimada > 0 ? (r.Valor || 0) / somaEstimada : (1 / provisoes.length);
-    const valorReal_i = Math.round(valorReal * proporcao * 100) / 100;
-    const cc = r.CentroCusto || '';
-    const medicao = r.NumMedicao || '';
+  // rateio proporcional ao valor bruto de cada NF; a diferença de centavos
+  // do arredondamento vai pra maior nota, pra soma bater exatamente.
+  const partes = nfs.map(r => Math.round(valorReal * ((somaBruta > 0 ? (Number(r.Valor) || 0) / somaBruta : 1 / nfs.length)) * 100) / 100);
+  const difCent = Math.round((valorReal - partes.reduce((a, b) => a + b, 0)) * 100) / 100;
+  if (difCent) { let iMax = 0; nfs.forEach((r, k) => { if ((Number(r.Valor) || 0) > (Number(nfs[iMax].Valor) || 0)) iMax = k; }); partes[iMax] = Math.round((partes[iMax] + difCent) * 100) / 100; }
+  for (let k = 0; k < nfs.length; k++) {
+    const nfR = nfs[k];
+    const r = { NumeroNFOrigem: nfR.NumeroNF, NFOrigemId: nfR.Id, Id: null };
+    const valorReal_i = partes[k];
+    const cc = nfR.CentroCusto || '';
+    const medicao = nfR.NumMedicao || '';
     const chave = cc + '|||' + medicao;
     // Pedido Tiago 16/11/2026: mostrar a NF de origem junto de cada linha do
     // rateio — cada provisão já vem de 1 NF só (NumeroNFOrigem); quando mais
@@ -18952,8 +18961,10 @@ async function financeiroConfirmarReconciliacaoDAS() {
   }
   const divisaoCC = Array.from(divisaoMap.values()).map(d => ({ cc: d.cc, medicao: d.medicao, valor: d.valor, nf: d._nfs.join(' + ') }));
   const ccsUnicos = Array.from(new Set(divisaoCC.map(d => d.cc))).filter(Boolean);
-  const numerosNF = Array.from(new Set(provisoes.map(r => r.NumeroNFOrigem).filter(Boolean)));
-  const vencimento = provisoes[0].Vencimento || '';
+  const numerosNF = Array.from(new Set(nfs.map(r => r.NumeroNF).filter(Boolean)));
+  // DAS vence no dia 20 do mês seguinte à competência
+  const [cA, cM] = competencia.split('-').map(Number);
+  const vencimento = (document.getElementById('dasr_vencimento') || {}).value || ((cM === 12 ? cA + 1 : cA) + '-' + String(cM === 12 ? 1 : cM + 1).padStart(2, '0') + '-20');
 
   const dados = {
     Title: 'DAS (Simples Nacional) — Competência ' + competencia,
@@ -18972,8 +18983,11 @@ async function financeiroConfirmarReconciliacaoDAS() {
   }
   const novo = await dbInserir('ContasPagar', dados);
   if (!novo || !novo.Id) { showToast('❌ Erro ao consolidar o DAS.'); return; }
-  // As N provisões viram esse único lançamento — exclui as originais.
-  for (const r of provisoes) await dbRemover('ContasPagar', r.Id).catch(() => {});
+  // As provisões estimadas (desta competência ou de qualquer NF do rateio) viram esse único lançamento — exclui as originais.
+  const idsNF = new Set(nfs.map(r => String(r.Id)));
+  const todasCP = await dbLerSeguro('ContasPagar').catch(() => []);
+  const remover = (todasCP || []).filter(r => r.Provisorio === true && r.Subcategoria === 'Simples Nacional' && r.Empresa === empresa && (r.CompetenciaDAS === competencia || idsNF.has(String(r.NFOrigemId))));
+  for (const r of remover) await dbRemover('ContasPagar', r.Id).catch(() => {});
   if (marcarPago) await pagSincronizarDespesa(novo.Id, dataPag, banco).catch(() => {});
   showToast('✅ DAS consolidado num único lançamento, rateado entre ' + divisaoCC.length + ' Centro(s) de Custo/Medição!');
   const m = document.getElementById('fin-das-modal'); if (m) m.remove();
