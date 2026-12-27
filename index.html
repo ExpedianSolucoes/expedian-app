@@ -4615,13 +4615,14 @@ async function prestFrentesCarregar(forcar) {
   } catch (e) { ok = false; }
   window._prestFrentesUltimaLeituraOk = ok;
   if (ok) {
-    window._prestFrentes = lista;
+    window._prestFrentesConfig = lista.find(x => x && x.Tipo === 'config') || null;
+    window._prestFrentes = lista.filter(x => x && x.Tipo !== 'config');
     try { localStorage.setItem('prest_frentes_cache', JSON.stringify(lista)); } catch (e) {}
     window._prestFrentesCarregadas = true;
   } else {
     let cache = null;
     try { cache = JSON.parse(localStorage.getItem('prest_frentes_cache') || 'null'); } catch (e) {}
-    if (Array.isArray(cache)) { window._prestFrentes = cache; window._prestFrentesCarregadas = true; }
+    if (Array.isArray(cache)) { window._prestFrentesConfig = cache.find(x => x && x.Tipo === 'config') || null; window._prestFrentes = cache.filter(x => x && x.Tipo !== 'config'); window._prestFrentesCarregadas = true; }
     else { window._prestFrentes = window._prestFrentes || []; }
   }
   return window._prestFrentes;
@@ -4643,18 +4644,25 @@ function prestFrentesAtivas() {
 // aqui, todo CC ativo aparece na Prestação de Contas — os que já têm frente
 // cadastrada usam a frente (com BM/gestor dela); os demais entram como uma
 // liberação automática do próprio CC. CC encerrado sai da lista sozinho.
-const PREST_ACESSO_TODOS_CCS = ['Enoque Lima de Assunção', 'Enoque Lima'];
+// 27/12/2026: deixou de ser fixo no código — fica num registro de
+// configuração (Tipo 'config') da própria tabela FrentesPrestacao e é
+// ligado/desligado na tela "Centros de custo liberados" › Por colaborador.
+// Sem configuração salva ainda, vale o padrão antigo (Enoque).
+const PREST_ACESSO_TODOS_CCS_PADRAO = ['Enoque Lima de Assunção'];
+const PREST_CFG_ID = 'cfg-liberacoes';
+function prestAcessoTodosLista() {
+  const cfg = window._prestFrentesConfig;
+  return (cfg && Array.isArray(cfg.AcessoTotal)) ? cfg.AcessoTotal : PREST_ACESSO_TODOS_CCS_PADRAO;
+}
 function prestTemAcessoTodosCCs(nome) {
   if (!_prestNormNome(nome)) return false;
-  const n = _prestNormNome(nome);
-  // "Enoque" sozinho também vale; demais casos pela regra de _prestMesmaPessoa
-  return PREST_ACESSO_TODOS_CCS.some(x => _prestMesmaPessoa(x, nome) || _prestNormNome(x).split(' ')[0] === n);
+  return prestAcessoTodosLista().some(x => _prestMesmaPessoa(x, nome));
 }
 function prestFrentesAutomaticas() {
   const comFrente = new Set(prestFrentesAtivas().map(f => _ccIdPuro(f.CentroCusto)));
   return (centrosCustoData || []).filter(c => c.status === 'ativo' && !c.restritoGestorGeral && !comFrente.has(c.id)).map(c => ({
     Id: 'cc-' + c.id, Nome: c.contrato, CentroCusto: c.id + ' · ' + c.contrato, Empresa: c.empresa, BMAtual: '', Ativa: true,
-    Colaboradores: PREST_ACESSO_TODOS_CCS.slice(), Gestor: _prestGestorPadraoDoCC(c.id), Automatica: true,
+    Colaboradores: prestAcessoTodosLista().slice(), Gestor: _prestGestorPadraoDoCC(c.id), Automatica: true,
   }));
 }
 // Nome de quem está lançando: o "Lançado por" escolhido (login compartilhado
@@ -5357,19 +5365,29 @@ async function prestFrentesAbrirGestao() {
       <div style="font-family:'Mont',sans-serif;font-weight:800;font-size:1rem">🔑 Centros de custo liberados</div>
       <button class="btn-secondary" style="padding:5px 12px" onclick="prestFrentesFecharGestao()">✕ Fechar</button>
     </div>
-    <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:14px">Libere o <strong>centro de custo</strong> para os colaboradores que vão trabalhar nele — só eles poderão lançar prestação de contas ali (colaborador sem nenhum centro de custo liberado fica bloqueado). Escolha o <strong>gestor</strong> que aprova. O <strong>BM em execução</strong> é opcional: preencha nos contratos mensais (Jirau, Nova 364, Resíduos…) para o BM vir sozinho; nos contratos por demanda/OS deixe em branco — o gestor ou o Financeiro informa o BM na aprovação.</div>
+    <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:14px;display:none" id="prest-lib-ajuda-contratos">Libere o <strong>centro de custo</strong> para os colaboradores que vão trabalhar nele — só eles poderão lançar prestação de contas ali (colaborador sem nenhum centro de custo liberado fica bloqueado). Escolha o <strong>gestor</strong> que aprova. O <strong>BM em execução</strong> é opcional: preencha nos contratos mensais (Jirau, Nova 364, Resíduos…) para o BM vir sozinho; nos contratos por demanda/OS deixe em branco — o gestor ou o Financeiro informa o BM na aprovação.</div>
+    <div id="prest-lib-pendencias"></div>
+    <div style="display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid var(--border);flex-wrap:wrap">
+      <button id="prest-lib-aba-pessoas" class="btn-secondary" style="border-radius:8px 8px 0 0;padding:8px 14px;font-size:.8rem" onclick="prestLibAba('pessoas')">👥 Por colaborador</button>
+      <button id="prest-lib-aba-contratos" class="btn-secondary" style="border-radius:8px 8px 0 0;padding:8px 14px;font-size:.8rem" onclick="prestLibAba('contratos')">📋 Por contrato</button>
+    </div>
+    <div id="prest-lib-pessoas"></div>
+    <div id="prest-lib-contratos" style="display:none">
     <div id="prest-frentes-nova" style="background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:14px"></div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
       <input type="text" id="prest-frentes-busca" placeholder="🔍 Filtrar por contrato ou colaborador..." oninput="prestFrentesRenderizarGestao()" style="flex:1;min-width:200px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);font-size:.82rem">
       <label style="font-size:.76rem;display:flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="prest-frentes-inativas" onchange="prestFrentesRenderizarGestao()" style="width:auto"> mostrar inativas</label>
     </div>
     <div id="prest-frentes-lista"><div style="color:var(--text-muted);font-size:.85rem;padding:12px">Carregando...</div></div>
+    </div>
   </div>`;
   document.body.appendChild(modal);
   await prestGarantirColaboradoresCarregados();
   await prestFrentesCarregar(true);
   prestFrentesRenderizarNova();
   prestFrentesRenderizarGestao();
+  prestLibAba(window._prestLibAba || 'pessoas');
+  prestLibCarregarPendencias();
 }
 
 function prestFrentesFecharGestao() {
@@ -5720,6 +5738,177 @@ async function prestFrentesAlternarAtiva(id) {
   showToast(ok ? (ativar ? '✅ Reativado.' : '⏸️ Desativado.') : '❌ Erro ao salvar.');
   if (ok) { await prestFrentesCarregar(true); prestFrentesRenderizarGestao(); }
 }
+/* ===== Liberações v2 — visão "Por colaborador" (pedido Tiago 27/12/2026:
+   "deixe essa liberação de colaborador mais funcional") =====
+   - Uma linha por colaborador com os centros de custo liberados em chips:
+     ✕ tira na hora, "+ Liberar" acrescenta (busca digitando, prazo opcional).
+   - Chave "Todos os CCs ativos" por colaborador (antes fixo no código).
+   - Mostra quantos lançamentos de cada um aguardam aprovação e o último
+     lançamento; no topo, atalho para os que aguardam aprovação do gestor.
+   Tudo salva na hora (sem botão Salvar). Mesma tabela FrentesPrestacao. */
+function prestLibAba(aba) {
+  window._prestLibAba = aba;
+  const p = document.getElementById('prest-lib-pessoas'), c = document.getElementById('prest-lib-contratos');
+  const aj = document.getElementById('prest-lib-ajuda-contratos');
+  if (p) p.style.display = aba === 'pessoas' ? '' : 'none';
+  if (c) c.style.display = aba === 'contratos' ? '' : 'none';
+  if (aj) aj.style.display = aba === 'contratos' ? '' : 'none';
+  ['pessoas', 'contratos'].forEach(a => {
+    const b = document.getElementById('prest-lib-aba-' + a);
+    if (b) { b.style.background = a === aba ? 'var(--green-main)' : ''; b.style.color = a === aba ? '#fff' : ''; b.style.fontWeight = a === aba ? '800' : ''; }
+  });
+  if (aba === 'pessoas') prestLibRenderPessoas();
+}
+async function prestLibCarregarPendencias() {
+  let lista = [];
+  try { lista = await dbLerSeguro('PrestacaoContas'); } catch (e) { lista = []; }
+  window._prestLibPrest = lista || [];
+  const ag = window._prestLibPrest.filter(r => r.Status === 'Ag. Aprovação Gestor');
+  const minhas = ag.filter(r => prestPodeAprovarComoGestor(r));
+  const el = document.getElementById('prest-lib-pendencias');
+  if (el) {
+    const total = ag.reduce((s, r) => s + (Number(r.Valor) || 0), 0);
+    const maisAntigo = ag.map(r => (r.Created || r.DataLancamento || '').slice(0, 10)).filter(Boolean).sort()[0] || '';
+    el.innerHTML = ag.length ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#fff7e6;border:1px solid #f0c36d;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:.8rem">
+      <span>⏳ <strong>${ag.length}</strong> lançamento${ag.length === 1 ? '' : 's'} aguardando aprovação do gestor · R$ ${total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}${maisAntigo ? ` · o mais antigo é de ${maisAntigo.split('-').reverse().join('/')}` : ''}${minhas.length ? ` · <strong>${minhas.length} dependem de você</strong>` : ''}</span>
+      <button class="btn-primary" style="padding:6px 14px;font-size:.76rem" onclick="prestLibVerPendentes()">Ver e aprovar</button>
+    </div>` : '';
+  }
+  if (window._prestLibAba !== 'contratos') prestLibRenderPessoas();
+}
+function prestLibVerPendentes() {
+  prestFrentesFecharGestao();
+  const st = document.getElementById('prest_filtro_status');
+  if (st) { st.value = 'Ag. Aprovação Gestor'; if (typeof PC_FILTRO_KPI !== 'undefined') PC_FILTRO_KPI = ''; }
+  const mes = document.getElementById('prest_filtro_mes'); if (mes) mes.value = '';
+  if (typeof carregarPrestacoes === 'function') carregarPrestacoes();
+  const lista = document.getElementById('lista-prestacoes'); if (lista) lista.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function _prestLibCCsAtivos() {
+  return (centrosCustoData || []).filter(c => c.status === 'ativo' && !c.restritoGestorGeral)
+    .map(c => ({ id: c.id, label: c.id + ' · ' + c.contrato, emp: c.empresa }))
+    .filter((c, i, arr) => arr.findIndex(x => x.id === c.id) === i)
+    .sort((a, b) => a.label.localeCompare(b.label, 'pt-BR'));
+}
+function prestLibRenderPessoas() {
+  const el = document.getElementById('prest-lib-pessoas');
+  if (!el) return;
+  const busca = _prestNormNome(window._prestLibBusca || '');
+  const soLib = !!window._prestLibSoComAcesso;
+  const hoje = _prestHojeISO();
+  const ativas = prestFrentesAtivas();
+  const prest = window._prestLibPrest || [];
+  let pessoas = prestListaLancadores();
+  // quem está liberado mas não aparece mais na lista de colaboradores ativos
+  ativas.forEach(f => (f.Colaboradores || []).forEach(c => { if (!pessoas.some(p => _prestMesmaPessoa(p, c))) pessoas.push(c); }));
+  const linhas = pessoas.map(p => {
+    const frs = ativas.filter(f => (f.Colaboradores || []).some(c => _prestMesmaPessoa(c, p)));
+    const total = prestTemAcessoTodosCCs(p);
+    const minhas = prest.filter(r => _prestMesmaPessoa(r.LancadoPor || r.Responsavel || r.EnviadoPor || '', p));
+    const pend = minhas.filter(r => r.Status === 'Ag. Aprovação Gestor').length;
+    const ultimo = minhas.map(r => (r.Created || r.DataLancamento || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
+    return { p, frs, total, pend, ultimo };
+  }).filter(l => (!busca || _prestNormNome([l.p, ...l.frs.map(f => f.CentroCusto + ' ' + f.Nome)].join(' ')).includes(busca)) && (!soLib || l.total || l.frs.length));
+  linhas.sort((a, b) => ((b.total || b.frs.length) ? 1 : 0) - ((a.total || a.frs.length) ? 1 : 0) || a.p.localeCompare(b.p, 'pt-BR'));
+  const ccs = _prestLibCCsAtivos();
+  const comAcesso = linhas.filter(l => l.total || l.frs.length).length;
+  el.innerHTML = `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+      <input type="text" placeholder="🔍 Buscar colaborador ou contrato..." value="${_prestEsc(window._prestLibBusca || '')}" oninput="window._prestLibBusca=this.value;clearTimeout(window._prestLibT);window._prestLibT=setTimeout(()=>{prestLibRenderPessoas();const i=document.getElementById('prest-lib-busca');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}},250)" id="prest-lib-busca" style="flex:1;min-width:200px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);font-size:.82rem">
+      <label style="font-size:.76rem;display:flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" ${soLib ? 'checked' : ''} onchange="window._prestLibSoComAcesso=this.checked;prestLibRenderPessoas()" style="width:auto"> só quem tem acesso</label>
+      <span style="font-size:.74rem;color:var(--text-muted)">${comAcesso} com acesso · ${linhas.length} na lista</span>
+    </div>
+    <div style="font-size:.72rem;color:var(--text-muted);margin-bottom:10px">Toque em <strong>+ Liberar</strong> para dar acesso a um contrato, ou no <strong>✕</strong> do contrato para tirar. Muda na hora — o colaborador vê ao abrir a Prestação de Contas (ou em "🔄 Atualizar liberações"). O gestor que aprova e o BM de cada contrato ficam na aba <strong>📋 Por contrato</strong>.</div>
+    <datalist id="prest-lib-ccs-dl">${ccs.map(c => `<option value="${_prestEsc(c.label)}">`).join('')}</datalist>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:10px">
+    ${linhas.map((l, i) => {
+      const chips = l.total
+        ? `<span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:16px;background:var(--green-pale);border:1px solid var(--green-main);font-size:.74rem;font-weight:700">🌐 Todos os contratos ativos</span>`
+        : (l.frs.length ? l.frs.map(f => {
+          const nomeLib = (f.Colaboradores || []).find(c => _prestMesmaPessoa(c, l.p)) || l.p;
+          const v = prestValidade(f, nomeLib); const venc = v && v < hoje;
+          return `<span title="${_prestEsc(f.CentroCusto)}${f.Gestor ? ' · gestor: ' + _prestEsc(f.Gestor) : ''}${f.BMAtual ? ' · BM ' + _prestEsc(f.BMAtual) : ''}" style="display:inline-flex;align-items:center;gap:4px;padding:3px 4px 3px 10px;border-radius:16px;background:${venc ? '#fdecea' : 'var(--surface2)'};border:1px solid ${venc ? 'var(--red)' : 'var(--border)'};font-size:.72rem;max-width:100%">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong>${_prestEsc(_ccIdPuro(f.CentroCusto))}</strong> ${_prestEsc(prestFrentesRotulo(f).replace(_ccIdPuro(f.CentroCusto), '').replace(/^\s*[·—-]\s*|\s*[·—-]\s*$/g, ''))}${v ? ` <span style="color:${venc ? 'var(--red)' : 'var(--green-mid)'}">${venc ? 'venceu' : 'até'} ${_prestFmtDia(v)}</span>` : ''}</span>
+            <button onclick="prestLibRemover('${_prestEsc(String(f.Id))}',${i})" title="Tirar acesso" style="border:none;background:transparent;cursor:pointer;font-size:.8rem;color:var(--text-muted);padding:0 4px">✕</button></span>`;
+        }).join('') : '<span style="font-size:.74rem;color:var(--text-muted)">Nenhum contrato liberado</span>');
+      return `<div style="border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--surface)">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px">
+          <div style="min-width:0">
+            <div style="font-weight:800;font-size:.86rem">${_prestEsc(l.p)}</div>
+            <div style="font-size:.68rem;color:var(--text-muted)">${l.ultimo ? 'Último lançamento: ' + l.ultimo.split('-').reverse().join('/') : 'Sem lançamentos'}${l.pend ? ` · <span style="color:#b45309;font-weight:700">⏳ ${l.pend} aguardando gestor</span>` : ''}</div>
+          </div>
+          <label title="Vê todos os contratos ativos (sincroniza sozinho quando um contrato é encerrado)" style="display:flex;align-items:center;gap:4px;font-size:.68rem;cursor:pointer;white-space:nowrap"><input type="checkbox" ${l.total ? 'checked' : ''} onchange="prestLibToggleTotal(${i},this.checked)" style="width:auto"> Todos</label>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">${chips}</div>
+        ${l.total ? '' : `<div id="prest-lib-add-${i}" style="display:none;gap:6px;flex-wrap:wrap;align-items:center">
+          <input type="text" list="prest-lib-ccs-dl" id="prest-lib-cc-${i}" placeholder="Digite o contrato..." style="flex:1;min-width:180px;padding:6px 8px;border-radius:7px;border:1px solid var(--border);font-size:.76rem">
+          <input type="date" id="prest-lib-ate-${i}" title="Até (opcional)" style="width:140px;padding:5px 6px;border-radius:7px;border:1px solid var(--border);font-size:.74rem">
+          <button class="btn-primary" style="padding:6px 12px;font-size:.74rem" onclick="prestLibAdicionar(${i})">✅ Liberar</button>
+        </div>
+        <button class="btn-secondary" id="prest-lib-addbtn-${i}" style="padding:4px 10px;font-size:.72rem" onclick="this.style.display='none';const d=document.getElementById('prest-lib-add-${i}');d.style.display='flex';document.getElementById('prest-lib-cc-${i}').focus()">+ Liberar contrato</button>`}
+      </div>`;
+    }).join('')}
+    </div>`;
+  window._prestLibLinhas = linhas.map(l => l.p);
+}
+async function _prestLibSalvarConfig(campos) {
+  const cfg = window._prestFrentesConfig;
+  if (cfg) return await dbAtualizar('FrentesPrestacao', cfg.Id, campos);
+  return !!(await dbInserir('FrentesPrestacao', Object.assign({ Id: PREST_CFG_ID, Tipo: 'config', Title: 'Configuração das liberações' }, campos)));
+}
+async function prestLibToggleTotal(i, ligar) {
+  const p = (window._prestLibLinhas || [])[i]; if (!p) return;
+  const atual = prestAcessoTodosLista().filter(x => !_prestMesmaPessoa(x, p));
+  if (ligar) atual.push(p);
+  const ok = await _prestLibSalvarConfig({ AcessoTotal: atual, AlteradoPor: window._currentUser ? window._currentUser.name : '', AlteradoEm: new Date().toISOString() });
+  showToast(ok ? (ligar ? `✅ ${p} agora vê todos os contratos ativos.` : `✅ ${p} passa a ver só os contratos liberados.`) : '❌ Erro ao salvar.' + (typeof syncErrorDetalhe === 'function' ? syncErrorDetalhe() : ''));
+  await prestFrentesCarregar(true); prestLibRenderPessoas(); prestFrentesRenderizarGestao();
+}
+async function prestLibAdicionar(i) {
+  const p = (window._prestLibLinhas || [])[i]; if (!p) return;
+  const txt = ((document.getElementById('prest-lib-cc-' + i) || {}).value || '').trim();
+  const ate = (document.getElementById('prest-lib-ate-' + i) || {}).value || '';
+  const ccs = _prestLibCCsAtivos();
+  const t = _prestNormNome(txt);
+  let cc = ccs.find(c => _prestNormNome(c.label) === t) || ccs.find(c => _prestNormNome(c.id) === t);
+  if (!cc && t) { const achados = ccs.filter(c => _prestNormNome(c.label).includes(t)); if (achados.length === 1) cc = achados[0]; }
+  if (!cc) { showToast('⚠️ Escolha um contrato da lista (digite parte do nome ou o código).'); return; }
+  const existente = prestFrentesOrdenar(prestFrentesAtivas()).find(f => _ccIdPuro(f.CentroCusto) === cc.id);
+  let ok, frente;
+  if (existente) {
+    const atuais = existente.Colaboradores || [];
+    const ja = atuais.some(a => _prestMesmaPessoa(a, p));
+    const val = Object.assign({}, existente.Validades || {});
+    if (ate) val[_prestNormNome(p)] = ate; else delete val[_prestNormNome(p)];
+    frente = { ...existente, Colaboradores: ja ? atuais : [...atuais, p], Validades: val };
+    ok = await dbAtualizar('FrentesPrestacao', existente.Id, { Colaboradores: frente.Colaboradores, Validades: val });
+  } else {
+    const inativa = (window._prestFrentes || []).find(f => f.Ativa === false && _ccIdPuro(f.CentroCusto) === cc.id);
+    const nome = cc.label.split(' · ').slice(1).join(' · ');
+    const val = ate ? { [_prestNormNome(p)]: ate } : {};
+    if (inativa) {
+      frente = { ...inativa, Ativa: true, Colaboradores: [p], Validades: val, Gestor: inativa.Gestor || _prestGestorPadraoDoCC(cc.id) };
+      ok = await dbAtualizar('FrentesPrestacao', inativa.Id, { Ativa: true, Colaboradores: [p], Validades: val, Gestor: frente.Gestor });
+    } else {
+      frente = { Title: nome + ' · ' + cc.id, Nome: nome, CentroCusto: cc.label, Empresa: cc.emp, BMAtual: '', Ativa: true, Colaboradores: [p], Validades: val, Gestor: _prestGestorPadraoDoCC(cc.id), HistoricoBM: [], CriadoPor: window._currentUser ? window._currentUser.name : '' };
+      ok = !!(await dbInserir('FrentesPrestacao', frente));
+    }
+  }
+  if (!ok) { showToast('❌ Erro ao liberar.' + (typeof syncErrorDetalhe === 'function' ? syncErrorDetalhe() : '')); return; }
+  showToast(`✅ ${cc.id} liberado para ${p}${ate ? ' até ' + _prestFmtDia(ate) : ''}.${frente.Gestor ? '' : ' Defina o gestor que aprova na aba Por contrato.'}`);
+  await prestFrentesCarregar(true); prestLibRenderPessoas(); prestFrentesRenderizarGestao();
+  prestAbrirAvisoLiberacaoWhatsapp(frente, [p]);
+}
+async function prestLibRemover(idFrente, i) {
+  const p = (window._prestLibLinhas || [])[i]; if (!p) return;
+  const f = (window._prestFrentes || []).find(x => String(x.Id) === String(idFrente)); if (!f) return;
+  if (!confirm(`Tirar o acesso de ${p} ao ${_ccIdPuro(f.CentroCusto)}?\n\nOs lançamentos já feitos não mudam.`)) return;
+  const colabs = (f.Colaboradores || []).filter(c => !_prestMesmaPessoa(c, p));
+  const val = Object.assign({}, f.Validades || {}); delete val[_prestNormNome(p)];
+  const ok = await dbAtualizar('FrentesPrestacao', f.Id, { Colaboradores: colabs, Validades: val });
+  showToast(ok ? `✅ Acesso de ${p} ao ${_ccIdPuro(f.CentroCusto)} retirado.` : '❌ Erro ao salvar.');
+  await prestFrentesCarregar(true); prestLibRenderPessoas(); prestFrentesRenderizarGestao();
+}
 /* ================= fim FRENTES DE TRABALHO ================= */
 
 function pagePrestacao() {
@@ -5753,7 +5942,9 @@ function pagePrestacao() {
   </div>
 
   <div id="prest-form-container" style="display:none;margin-bottom:24px">
-    <div class="form-card">
+    <!-- Ocupa a largura toda da tela (pedido Tiago 27/12/2026) — as linhas
+         já se reorganizam sozinhas no tablet (2 colunas) e no celular (1). -->
+    <div class="form-card" style="max-width:none">
     <div id="prest-form-titulo" style="font-family:'Mont',sans-serif;font-size:.82rem;font-weight:700;color:var(--green-main);margin-bottom:16px;text-transform:uppercase;letter-spacing:.07em">➕ Nova Despesa</div>
     <div id="prest-edit-banner"></div>
 
@@ -6565,7 +6756,7 @@ async function enviarPrestacaoFinanceiro() {
   if (file) {
     showSyncStatus('Enviando comprovante ao OneDrive...');
     const nomeDesejado = financeiroGerarNomeComprovante(dados.DataDespesa, dados.Valor, dados.Fornecedor, file.name);
-    const resultado = await uploadComprovanteComNomeOriginal(file, OD_FOLDERS.prestacao, nomeDesejado);
+    const resultado = await uploadComprovanteComNomeOriginal(file, odPastaPrestacaoEmpresa(dados.Empresa), nomeDesejado);
     if (resultado) {
       showSyncStatus('Comprovante enviado!', 'ok', 3000);
       dados.ComprovanteUrl = typeof resultado.url === 'string' ? resultado.url : '';
@@ -6627,7 +6818,7 @@ async function pcSalvarEdicaoAprovada() {
     if (file) {
       showSyncStatus('Enviando comprovante ao OneDrive...');
       const nomeDesejado = financeiroGerarNomeComprovante(dados.DataDespesa, dados.Valor, dados.Fornecedor, file.name);
-      const resultado = await uploadComprovanteComNomeOriginal(file, OD_FOLDERS.prestacao, nomeDesejado);
+      const resultado = await uploadComprovanteComNomeOriginal(file, odPastaPrestacaoEmpresa(dados.Empresa), nomeDesejado);
       if (resultado) {
         showSyncStatus('Comprovante enviado!', 'ok', 3000);
         dados.ComprovanteUrl = typeof resultado.url === 'string' ? resultado.url : '';
@@ -7505,8 +7696,9 @@ async function pcExcluirPrestacao(id) {
   const registro = lista[idx];
   if (registro.ComprovanteNome) {
     const dt = registro.DataLancamento ? new Date(registro.DataLancamento) : new Date();
-    const pastaMes = OD_FOLDERS.prestacao + '/' + dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
-    await deletarArquivoCentral(pastaMes + '/' + registro.ComprovanteNome);
+    const mesStr = dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+    await deletarArquivoCentral(OD_FOLDERS.prestacao + '/' + mesStr + '/' + registro.ComprovanteNome);
+    await deletarArquivoCentral(odPastaPrestacaoEmpresa(registro.Empresa) + '/' + mesStr + '/' + registro.ComprovanteNome);
   }
   lista.splice(idx, 1);
   _limparSyncError();
@@ -7602,12 +7794,12 @@ async function reenviarPrestacaoDevolvida(id) {
 
       // Apagar o comprovante antigo do OneDrive antes de subir o novo
       if (original.ComprovanteNome) {
-        const pastaMes = odPastaPrestacaoMes();
-        await deletarArquivoCentral(pastaMes + '/' + original.ComprovanteNome);
+        await deletarArquivoCentral(odPastaPrestacaoMes() + '/' + original.ComprovanteNome);
+        await deletarArquivoCentral(odPastaMesAtual(odPastaPrestacaoEmpresa(original.Empresa)) + '/' + original.ComprovanteNome);
       }
 
       const nomeDesejado = financeiroGerarNomeComprovante(original.DataDespesa, original.Valor, original.Fornecedor, file.name);
-      const resultado = await uploadComprovanteComNomeOriginal(file, OD_FOLDERS.prestacao, nomeDesejado);
+      const resultado = await uploadComprovanteComNomeOriginal(file, odPastaPrestacaoEmpresa(original.Empresa), nomeDesejado);
       if (resultado) {
         showSyncStatus('Comprovante atualizado!', 'ok', 3000);
         await _finalizarReenvio(id, typeof resultado.url==='string'?resultado.url:'', resultado.nome);
@@ -7878,7 +8070,11 @@ async function pcConfirmarEnviarContasPagar(id) {
     if (file) {
       showSyncStatus('Enviando comprovante ao OneDrive...');
       const nomeDesejado = financeiroGerarNomeComprovante(vencimento, pc.Valor, pc.Fornecedor, file.name);
-      const resultado = await uploadComprovanteComNomeOriginal(file, OD_FOLDERS.contasPagar, nomeDesejado);
+      let resultado = await uploadComprovanteComNomeOriginal(file, OD_FOLDERS.contasPagar, nomeDesejado);
+      if (resultado && resultado.id && resultado.driveId) {
+        const mv = await moverArquivoOneDrive(resultado.driveId, resultado.id, odPastaContasPagarEmpresa(pc.Empresa, vencimento), nomeDesejado);
+        if (mv) resultado = Object.assign({}, resultado, mv);
+      }
       if (resultado) {
         showSyncStatus('Comprovante enviado!', 'ok', 3000);
         comprovanteUrl = typeof resultado.url === 'string' ? resultado.url : '';
@@ -17278,7 +17474,8 @@ async function salvarReceita() {
   // Renomeia o comprovante já enviado ao OneDrive conforme data/valor/cliente definitivos
   if (window._rcComprovanteId && window._rcComprovanteDriveId) {
     const nomeDesejado = financeiroGerarNomeComprovante(dataEmissao, valor, cliente, comprovanteNome);
-    const renomeado = await renomearArquivoOneDrive(window._rcComprovanteDriveId, window._rcComprovanteId, nomeDesejado);
+    const renomeado = await moverArquivoOneDrive(window._rcComprovanteDriveId, window._rcComprovanteId, odPastaFinEmpresa(empresa, OD_SECAO_RECEITAS, dataEmissao), nomeDesejado)
+      || await renomearArquivoOneDrive(window._rcComprovanteDriveId, window._rcComprovanteId, nomeDesejado);
     if (renomeado) { comprovanteUrl = renomeado.url || comprovanteUrl; comprovanteNome = renomeado.nome || comprovanteNome; }
   }
 
@@ -18387,7 +18584,8 @@ async function rcSalvarEdicaoReceita(id) {
   // Renomeia o comprovante já enviado ao OneDrive conforme data/valor/cliente definitivos
   if (window._rceComprovanteId && window._rceComprovanteDriveId) {
     const nomeDesejado = financeiroGerarNomeComprovante(original.DataEmissao, valor, original.Cliente, comprovanteNome);
-    const renomeado = await renomearArquivoOneDrive(window._rceComprovanteDriveId, window._rceComprovanteId, nomeDesejado);
+    const renomeado = await moverArquivoOneDrive(window._rceComprovanteDriveId, window._rceComprovanteId, odPastaFinEmpresa(original.Empresa, OD_SECAO_RECEITAS, original.DataEmissao), nomeDesejado)
+      || await renomearArquivoOneDrive(window._rceComprovanteDriveId, window._rceComprovanteId, nomeDesejado);
     if (renomeado) { comprovanteUrl = renomeado.url || comprovanteUrl; comprovanteNome = renomeado.nome || comprovanteNome; }
   }
 
@@ -21191,7 +21389,11 @@ async function salvarDespesa() {
   // Renomeia o comprovante já enviado ao OneDrive conforme data/valor/fornecedor definitivos
   if (window._rdComprovanteId && window._rdComprovanteDriveId) {
     const nomeDesejado = financeiroGerarNomeComprovante(dataLancamento, valorTotal, fornecedor || colaboradorPagto || socioSel || beneficiario || descricao, comprovanteNome);
-    const renomeado = await renomearArquivoOneDrive(window._rdComprovanteDriveId, window._rdComprovanteId, nomeDesejado);
+    // 27/12/2026: vai para a pasta financeira DA EMPRESA (04 - Contas a Pagar ›
+    // Ano › Mês); ao conferir, o APP leva para o Movimento Mensal. Sem acesso
+    // à pasta financeira, só renomeia onde está (como antes).
+    const renomeado = await moverArquivoOneDrive(window._rdComprovanteDriveId, window._rdComprovanteId, odPastaFinEmpresa(empresa, '', dataLancamento), nomeDesejado)
+      || await renomearArquivoOneDrive(window._rdComprovanteDriveId, window._rdComprovanteId, nomeDesejado);
     if (renomeado) { comprovanteUrl = renomeado.url || comprovanteUrl; comprovanteNome = renomeado.nome || comprovanteNome; }
   }
 
@@ -73244,6 +73446,32 @@ function odChaveEmpresaFin(empresa) {
   if (e.includes('EXP BRASIL') || e.includes('EXPBRASIL') || e.includes('EXP-BRASIL')) return 'EXPBR';
   return 'EXPEDIAN';
 }
+/* -- 27/12/2026 (pedido Tiago: "quando anexa... leva tudo para uma pasta
+   só, não dá para saber de qual empresa é"): pasta financeira por empresa
+   para qualquer seção de "02 - Financeiro". Formato "@FIN:<chave>~<seção>|<sub>"
+   (sem "~seção" = 04 - Contas a Pagar, como antes). Pastas que não existem
+   são criadas. -- */
+function _odSubAnoMes(dataISO) {
+  let d = dataISO ? new Date(String(dataISO).slice(0, 10) + 'T00:00:00') : new Date();
+  if (isNaN(d.getTime())) d = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return 'Ano ' + d.getFullYear() + '/' + mm + ' - ' + OD_MESES_EXTENSO[d.getMonth()] + ' ' + d.getFullYear();
+}
+const OD_SECAO_RECEITAS = '02 - Faturamento e Recebimentos/Receitas (APP)';
+function odPastaFinEmpresa(empresa, secao, dataISO) {
+  return '@FIN:' + odChaveEmpresaFin(empresa) + (secao ? '~' + secao : '') + '|' + _odSubAnoMes(dataISO);
+}
+// Nome da subpasta por empresa dentro das pastas do APP (Prestação de Contas):
+// o colaborador nem sempre tem acesso à pasta financeira, então a Prestação
+// continua no APP, mas separada por empresa.
+function odNomePastaEmpresa(empresa) {
+  const k = odChaveEmpresaFin(empresa);
+  if (!String(empresa || '').trim()) return 'A classificar';
+  return k === 'TL3' ? 'TL3' : k === 'EXPBR' ? 'EXP Brasil' : 'Expedian';
+}
+function odPastaPrestacaoEmpresa(empresa) {
+  return OD_FOLDERS.prestacao + '/' + odNomePastaEmpresa(empresa);
+}
 function odPastaContasPagarEmpresa(empresa, dataISO) {
   let d = dataISO ? new Date(dataISO + 'T00:00:00') : new Date();
   if (isNaN(d.getTime())) d = new Date();
@@ -73254,6 +73482,27 @@ function odPastaContasPagarEmpresa(empresa, dataISO) {
 let _odFinRaizCache = {};
 async function _resolverRaizFinanceiroCP(token, chave) {
   if (_odFinRaizCache[chave]) return _odFinRaizCache[chave];
+  if (String(chave).includes('~')) {
+    const ch = chave.split('~')[0], secao = chave.slice(ch.length + 1);
+    const cp = await _resolverRaizFinanceiroCP(token, ch); // ".../02 - Financeiro/04 - Contas a Pagar"
+    if (!cp) return null;
+    if (!secao) return cp;
+    // sobe de "04 - Contas a Pagar" para "02 - Financeiro" e cria a seção
+    let finId = _odFinRaizCache['__fin_' + ch];
+    if (!finId) {
+      try {
+        const r = await fetch('https://graph.microsoft.com/v1.0/drives/' + cp.driveId + '/items/' + cp.itemId + '?$select=parentReference', { headers: { 'Authorization': 'Bearer ' + token } });
+        if (!r.ok) return null;
+        finId = ((await r.json()).parentReference || {}).id;
+      } catch (e) { return null; }
+      if (!finId) return null;
+      _odFinRaizCache['__fin_' + ch] = finId;
+    }
+    const id = await garantirPastaOneDrive(token, cp.driveId, finId, secao);
+    if (!id) return null;
+    _odFinRaizCache[chave] = { driveId: cp.driveId, itemId: id };
+    return _odFinRaizCache[chave];
+  }
   const cfg = OD_FIN_EMPRESAS[chave] || OD_FIN_EMPRESAS.EXPEDIAN;
   try {
     const central = await resolverPastaAppExpedian(token);
