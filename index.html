@@ -47563,6 +47563,8 @@ function sifAplicarCadastro(lista) {
     fr.emailEmpr = c.EmailEmpreiteira || fr.emailEmpr || '';
     fr.emailEnergisa = c.EmailEnergisa || fr.emailEnergisa || '';
     fr.fiscalExpedian = c.FiscalExpedian || fr.fiscalExpedian || '';
+    fr.fiscalSubstituto = c.FiscalSubstituto || fr.fiscalSubstituto || '';
+    if (c.Situacao) fr.situacao = c.Situacao;
   });
 }
 function sifGarantirCadastro() {
@@ -47576,7 +47578,7 @@ function sifGarantirCadastro() {
 }
 async function sifSalvarCadastro(id) {
   const v = k => ((document.getElementById('sifcad_' + k) || {}).value || '').trim();
-  const reg = { Id: id, Empreiteira: v('emp'), EmailEmpreiteira: v('emailemp'), EmailEnergisa: v('emailene'), FiscalExpedian: v('fiscal'),
+  const reg = { Id: id, Empreiteira: v('emp'), EmailEmpreiteira: v('emailemp'), EmailEnergisa: v('emailene'), FiscalExpedian: v('fiscal'), FiscalSubstituto: v('fiscalsub'), Situacao: v('situacao'),
     AtualizadoPor: window._currentUser ? window._currentUser.name : '', AtualizadoEm: new Date().toISOString() };
   showSyncStatus('Salvando dados da obra...');
   const { ok } = await _dbGravarComRetry('SifObrasCadastro', lista => {
@@ -47609,28 +47611,35 @@ function sifResumoObra(fr) {
   });
   const ncs = (window._ncHistorico || []).filter(n => n.FrenteId === fr.id);
   const ncAbertas = ncs.filter(n => n.Status === 'Aberta').length;
-  return { totalFR: frs.length, ultimo, diasSemFR, prazosVencidos, ncAbertas, totalNC: ncs.length };
+  // Dias ÚTEIS sem FR (seg–sex) — base do alerta "obra sem fiscalização".
+  let diasUteisSemFR = null;
+  if (ultimo) { diasUteisSemFR = 0; const dt = new Date(ultimo + 'T12:00'); const fim = new Date(hoje + 'T12:00'); dt.setDate(dt.getDate() + 1); while (dt < fim) { const w = dt.getDay(); if (w !== 0 && w !== 6) diasUteisSemFR++; dt.setDate(dt.getDate() + 1); } }
+  // Situação: a cadastrada em "Dados da obra"; sem cadastro, Ativa se teve FR nos últimos 15 dias.
+  const situacao = fr.situacao || (diasSemFR !== null && diasSemFR <= 15 ? 'Ativa' : 'Não informada');
+  const alerta = situacao === 'Ativa' && (diasUteisSemFR === null || diasUteisSemFR > 2);
+  return { totalFR: frs.length, ultimo, diasSemFR, diasUteisSemFR, situacao, alerta, prazosVencidos, ncAbertas, totalNC: ncs.length };
 }
 
 function sifCardObra(fr) {
   const r = sifResumoObra(fr);
   const tipoTxt = fr.tipo === 'linha' ? 'Linha' : 'Subestação / Canteiro';
   const ult = r.ultimo ? new Date(r.ultimo + 'T12:00').toLocaleDateString('pt-BR') : '—';
-  const corDias = r.diasSemFR === null ? 'var(--text-muted)' : r.diasSemFR <= 2 ? 'var(--green-main)' : r.diasSemFR <= 7 ? '#d97706' : 'var(--red)';
+  const corDias = r.situacao !== 'Ativa' ? 'var(--text-muted)' : r.alerta ? 'var(--red)' : 'var(--green-main)';
+  const pillSit = { 'Ativa': 'green', 'Parada': 'amber', 'Não iniciada': 'blue', 'Encerrada': 'blue', 'Não informada': 'amber' }[r.situacao] || 'blue';
   return `
   <div class="card" style="cursor:pointer;margin:0" onclick="sifAbrirObra('${fr.id}')">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
       <div style="font-size:1.6rem">${fr.tipo === 'linha' ? '🛣️' : '🏗️'}</div>
-      <span class="status-pill ${fr.tipo === 'linha' ? 'green' : 'blue'}" style="font-size:.66rem">${tipoTxt}</span>
+      <span style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end"><span class="status-pill ${pillSit}" style="font-size:.66rem">${r.situacao}</span><span class="status-pill ${fr.tipo === 'linha' ? 'green' : 'blue'}" style="font-size:.66rem">${tipoTxt}</span></span>
     </div>
-    <div class="card-title" style="margin:6px 0 2px">${_sifEsc(fr.nome)}</div>
+    <div class="card-title" style="margin:6px 0 2px">${r.alerta ? '🔴 ' : ''}${_sifEsc(fr.nome)}</div>
     <div style="font-size:.74rem;color:var(--text-muted)">${_sifEsc(fr.empreiteira || 'Empreiteira não cadastrada')}${fr.sigla ? ' · ' + _sifEsc(fr.sigla) : ''}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:10px;font-size:.7rem;text-align:center">
-      <div style="background:var(--surface-2,#f5f5f0);border-radius:8px;padding:6px 4px"><div style="font-weight:800;font-size:.9rem;color:${corDias}">${r.diasSemFR === null ? '—' : r.diasSemFR + 'd'}</div>sem FR<br><span style="color:var(--text-muted)">últ. ${ult}</span></div>
+      <div style="background:var(--surface-2,#f5f5f0);border-radius:8px;padding:6px 4px"><div style="font-weight:800;font-size:.9rem;color:${corDias}">${r.diasUteisSemFR === null ? '—' : r.diasUteisSemFR + 'd'}</div>dias úteis sem FR<br><span style="color:var(--text-muted)">últ. ${ult}</span></div>
       <div style="background:var(--surface-2,#f5f5f0);border-radius:8px;padding:6px 4px"><div style="font-weight:800;font-size:.9rem;color:${r.ncAbertas ? 'var(--red)' : 'var(--green-main)'}">${r.ncAbertas}</div>NC aberta${r.ncAbertas === 1 ? '' : 's'}</div>
       <div style="background:var(--surface-2,#f5f5f0);border-radius:8px;padding:6px 4px"><div style="font-weight:800;font-size:.9rem;color:${r.prazosVencidos ? '#d97706' : 'var(--green-main)'}">${r.prazosVencidos}</div>prazo${r.prazosVencidos === 1 ? '' : 's'} vencido${r.prazosVencidos === 1 ? '' : 's'}</div>
     </div>
-    <div style="font-size:.7rem;color:var(--text-muted);margin-top:8px">${r.totalFR} Flash Report${r.totalFR === 1 ? '' : 's'} · ${r.totalNC} notificaç${r.totalNC === 1 ? 'ão' : 'ões'}</div>
+    <div style="font-size:.7rem;color:var(--text-muted);margin-top:8px">${r.totalFR} Flash Report${r.totalFR === 1 ? '' : 's'} · ${r.totalNC} notificaç${r.totalNC === 1 ? 'ão' : 'ões'}${fr.fiscalExpedian ? ' · 👷 ' + _sifEsc(fr.fiscalExpedian) : ''}</div>
   </div>`;
 }
 
@@ -47702,7 +47711,7 @@ function sifHtmlMenuObra(id) {
       ${grupo('Registro e acompanhamento', [
         btn('painel', '📊', 'Painel da obra', 'Tudo da obra numa tela: FR, NC, kit, relatórios'),
         btn('linha_tempo', '🕓', 'Linha do tempo', 'Kickoff, decisões, combinados'),
-        btn('cadastro', '✏️', 'Dados da obra', 'Empreiteira, e-mails da notificação, fiscal'),
+        btn('cadastro', '✏️', 'Dados da obra', 'Empreiteira, e-mails, fiscal titular/substituto, situação'),
       ])}
       ${window._sifEditando === id ? `
       <div style="margin-top:14px;padding:12px;border:1.5px dashed var(--border);border-radius:10px">
@@ -47711,7 +47720,11 @@ function sifHtmlMenuObra(id) {
           <div class="form-group" style="margin:0"><label>Empreiteira responsável</label><input id="sifcad_emp" value="${_sifEsc(fr.empreiteira || '')}" placeholder="Ex.: TC Engenharia"></div>
           <div class="form-group" style="margin:0"><label>E-mail da empreiteira (notificações)</label><input id="sifcad_emailemp" type="email" value="${_sifEsc(fr.emailEmpr || '')}" placeholder="contato@empreiteira.com.br"></div>
           <div class="form-group" style="margin:0"><label>E-mail Energisa (cópia)</label><input id="sifcad_emailene" type="email" value="${_sifEsc(fr.emailEnergisa || '')}" placeholder="fiscal@energisa.com.br"></div>
-          <div class="form-group" style="margin:0"><label>Fiscal Expedian responsável</label><input id="sifcad_fiscal" value="${_sifEsc(fr.fiscalExpedian || '')}" placeholder="Nome completo"></div>
+          <div class="form-group" style="margin:0"><label>Fiscal titular (Expedian)</label><input id="sifcad_fiscal" value="${_sifEsc(fr.fiscalExpedian || '')}" placeholder="Nome completo"></div>
+          <div class="form-group" style="margin:0"><label>Fiscal substituto</label><input id="sifcad_fiscalsub" value="${_sifEsc(fr.fiscalSubstituto || '')}" placeholder="Quem cobre férias, folga, recesso"></div>
+          <div class="form-group" style="margin:0"><label>Situação da obra</label><select id="sifcad_situacao">
+            ${['', 'Ativa', 'Parada', 'Não iniciada', 'Encerrada'].map(s => `<option value="${s}" ${(fr.situacao || '') === s ? 'selected' : ''}>${s || '— automática —'}</option>`).join('')}
+          </select></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
           <button class="btn-primary" onclick="sifSalvarCadastro('${id}')">💾 Salvar</button>
@@ -47757,6 +47770,16 @@ function pageFiscalizacaoEro() {
   </div>
   ${window._sifAtualizando ? '<div class="card" style="margin-bottom:12px;font-size:.8rem;background:#fff8e6">⏳ Buscando Flash Reports e Notificações atualizados no OneDrive... os números dos cartões se ajustam sozinhos quando terminar.</div>' : ''}
   ${!window._sifAtualizando && window._sifFalhaLeitura ? '<div class="card" style="margin-bottom:12px;font-size:.8rem;background:#fce8e8">⚠️ Não consegui baixar os dados atualizados do OneDrive — os números podem estar desatualizados. <button class="btn-secondary" style="font-size:.72rem;padding:3px 8px" onclick="window._sifCarregou=false;window._sifFalhaLeitura=false;renderPage(\'checklist_fiscalizacao_ero\')">🔄 Tentar de novo</button></div>' : ''}
+  ${(() => {
+    const res = FLASH_FRENTES.map(f => ({ f, r: sifResumoObra(f) }));
+    const alertas = res.filter(x => x.r.alerta);
+    const semSit = res.filter(x => !SIF_OBRAS_HISTORICO.includes(x.f.id) && x.r.situacao === 'Não informada');
+    let h = '';
+    if (alertas.length) h += `<div class="card" style="margin-bottom:12px;border-left:4px solid var(--red);background:#fce8e8"><div style="font-size:.84rem;font-weight:800;margin-bottom:4px">🔴 Obras ativas sem Flash Report há mais de 2 dias úteis (${alertas.length})</div>
+      ${alertas.map(x => `<div style="font-size:.76rem;padding:2px 0;cursor:pointer" onclick="sifAbrirObra('${x.f.id}')">• <b>${_sifEsc(x.f.nome)}</b> — ${x.r.diasUteisSemFR === null ? 'nenhum FR ainda' : x.r.diasUteisSemFR + ' dias úteis'}${x.f.fiscalExpedian ? ' · titular: ' + _sifEsc(x.f.fiscalExpedian) : ''}${x.f.fiscalSubstituto ? ' · substituto: ' + _sifEsc(x.f.fiscalSubstituto) : ''}</div>`).join('')}</div>`;
+    if (semSit.length) h += `<div class="card" style="margin-bottom:12px;font-size:.76rem;background:#fff8e6">⚠️ ${semSit.length} obra(s) nova(s) sem situação definida (${semSit.map(x => _sifEsc(x.f.nome)).join(', ')}). Abra a obra → <b>✏️ Dados da obra</b> e marque Ativa, Parada ou Não iniciada — só as ativas entram no alerta de dias sem FR.</div>`;
+    return h;
+  })()}
   <div style="font-size:.95rem;font-weight:800;margin:4px 0 10px">🏗️ Obras em fiscalização (${novas.length})</div>
   ${grid(novas)}
   <details style="margin-top:22px">
@@ -63653,6 +63676,11 @@ const FLASH_ATIVIDADES = [
   { id: 'transpmateriais', label: 'Transporte de materiais', criticidade: 'Baixa' }, { id: 'gestaoresiduos', label: 'Gestão de resíduos', criticidade: 'Alta' },
   { id: 'ctrlerosao', label: 'Controle de erosão', criticidade: 'Alta' }, { id: 'sinalizacao', label: 'Sinalização ambiental', criticidade: 'Média' },
   { id: 'dds', label: 'DDS Ambiental', criticidade: 'Média' }, { id: 'contrapeso', label: 'Instalação de contrapeso', criticidade: 'Baixa' },
+  // 28/12/2026 — atividades que os fiscais escreveram à mão em "Outra atividade" em 53% dos FRs de 2026.
+  { id: 'icamento', label: 'Içamento de postes/torres', criticidade: 'Média' }, { id: 'limpezavao', label: 'Limpeza do vão/faixa', criticidade: 'Média' },
+  { id: 'lancamento', label: 'Lançamento de cabos', criticidade: 'Média' }, { id: 'equipamento', label: 'Descarga/montagem de equipamento (trafo)', criticidade: 'Alta' },
+  { id: 'armacao', label: 'Armação, ferragem e formas', criticidade: 'Baixa' }, { id: 'aterramento', label: 'Malha de aterramento', criticidade: 'Baixa' },
+  { id: 'abastecimento', label: 'Abastecimento/manutenção de máquinas', criticidade: 'Alta' }, { id: 'mobilizacao', label: 'Mobilização/desmobilização de canteiro', criticidade: 'Média' },
 ];
 // Redesenhado 11/12/2026 (pedido Tiago: "EPI não é questão ambiental...
 // tem que estar vinculada às atividades acompanhadas no dia... agir como
@@ -63759,6 +63787,41 @@ FLASH_VERIFICACOES_V1.push(
   { id: 'travessiacursodagua', label: "Travessia de curso d'água executada sem assoreamento ou dano às margens", criticidade: 'Alta', tipoObra: ['linha'] }
 );
 const _FLASH_IDS_VERIF_V2 = new Set(FLASH_VERIFICACOES.map(i => i.id));
+/* -- Checklist 2027 (pedido Tiago 28/12/2026), montado a partir da análise dos
+   268 Flash Reports de 2026: só itens AMBIENTAIS (EPI/DDS saíram), os temas que
+   os fiscais escreviam à mão viraram itens, e "Área organizada"/"Atendimento às
+   condicionantes" (genéricos demais) foram trocados por itens específicos.
+   Bloco comum + bloco de Subestação (tipo 'canteiro') + bloco de Linha (tipo
+   'linha'). Vale para as obras novas (fora de SIF_OBRAS_HISTORICO); registros
+   já salvos continuam abrindo com o checklist com que foram feitos. -- */
+const FLASH_VERIFICACOES_2027 = [
+  { id: 'v27_coletores', atividades: ['gestaoresiduos', 'mobilizacao'], secao: 'Resíduos', label: 'Coletores suficientes, identificados e usados corretamente', criticidade: 'Média' },
+  { id: 'v27_segregacao', atividades: ['gestaoresiduos'], secao: 'Resíduos', label: 'Resíduos segregados e acondicionados corretamente', criticidade: 'Alta' },
+  { id: 'v27_resperigoso', atividades: ['abastecimento', 'equipamento', 'gestaoresiduos'], secao: 'Resíduos', label: 'Resíduo perigoso (óleo, estopa, serragem contaminada, embalagens) coberto e com contenção', criticidade: 'Alta' },
+  { id: 'v27_vazamento', atividades: ['abastecimento', 'transpmateriais', 'icamento', 'equipamento', 'lancamento'], secao: 'Produtos perigosos', label: 'Máquinas e veículos sem vazamento; bacia/lona no abastecimento e na manutenção', criticidade: 'Alta' },
+  { id: 'v27_kit', atividades: ['abastecimento', 'equipamento'], secao: 'Produtos perigosos', label: 'Kit de mitigação ambiental completo e acessível na frente', criticidade: 'Alta' },
+  { id: 'v27_concreto', atividades: ['concretagem'], secao: 'Efluentes', label: 'Efluente de concreto e lavagem de betoneira contidos e destinados', criticidade: 'Alta' },
+  { id: 'v27_sanitario', secao: 'Efluentes', label: 'Banheiro (químico ou fixo) próximo da frente, limpo e com registro de limpeza', criticidade: 'Média' },
+  { id: 'v27_erosao', atividades: ['movsolo', 'escavacao', 'ctrlerosao'], secao: 'Solo e água', label: "Controle de erosão, sedimentos e drenagem (sem carreamento para fora da obra ou curso d'água)", criticidade: 'Alta' },
+  { id: 'v27_queimada', atividades: ['supressao', 'limpezavao'], secao: 'Vegetação e fauna', label: 'Ausência de queimada de resíduos ou vegetação', criticidade: 'Alta', bloqueante: true },
+  { id: 'v27_organizacao', atividades: ['armacao', 'mobilizacao'], secao: 'Organização', label: 'Frente limpa e organizada ao fim da jornada', criticidade: 'Baixa' },
+  { id: 'v27_sinalizacao', atividades: ['sinalizacao', 'mobilizacao'], secao: 'Organização', label: 'Sinalização ambiental adequada (baias, kit, áreas restritas)', criticidade: 'Baixa' },
+  { id: 'v27_central', atividades: ['gestaoresiduos', 'mobilizacao'], secao: 'Subestação', label: 'Central de resíduos com baias identificadas, sem excesso e sem mistura', criticidade: 'Alta', tipoObra: ['canteiro'] },
+  { id: 'v27_rcc', atividades: ['concretagem', 'armacao', 'gestaoresiduos'], secao: 'Subestação', label: 'RCC (entulho) e madeira armazenados em baia própria', criticidade: 'Média', tipoObra: ['canteiro'] },
+  { id: 'v27_csao', atividades: ['equipamento'], secao: 'Subestação', label: 'CSAO e bacia do transformador íntegras, tampadas e sem acúmulo', criticidade: 'Alta', tipoObra: ['canteiro'] },
+  { id: 'v27_mtr', atividades: ['gestaoresiduos'], secao: 'Subestação', label: 'Comprovantes de destinação (MTR/CDF) do período apresentados', criticidade: 'Média', tipoObra: ['canteiro'] },
+  { id: 'v27_cavas', atividades: ['escavacao', 'icamento'], secao: 'Linha', label: 'Cavas tampadas e vedadas (proteção da fauna)', criticidade: 'Alta', tipoObra: ['linha'] },
+  { id: 'v27_faixa', atividades: ['escavacao', 'concretagem', 'limpezavao', 'icamento'], secao: 'Linha', label: 'Vão, faixa e via pública sem terra, concreto ou madeirite', criticidade: 'Média', tipoObra: ['linha'] },
+  { id: 'v27_supressao', atividades: ['supressao', 'limpezavao'], secao: 'Linha', label: 'Supressão dentro do balizamento e da ASV, sem avanço em APP', criticidade: 'Alta', bloqueante: true, tipoObra: ['linha'] },
+  { id: 'v27_lenhoso', atividades: ['supressao', 'limpezavao'], secao: 'Linha', label: 'Material lenhoso empilhado ou retirado conforme a ASV', criticidade: 'Média', tipoObra: ['linha'] },
+  { id: 'v27_kitfauna', atividades: ['supressao', 'escavacao'], secao: 'Linha', label: 'Kit de fauna e área de vivência na frente de serviço', criticidade: 'Média', tipoObra: ['linha'] },
+  { id: 'v27_aceiros', atividades: ['supressao', 'limpezavao'], secao: 'Linha', label: 'Aceiros contra incêndio mantidos no trecho aberto (período seco)', criticidade: 'Alta', tipoObra: ['linha'] },
+  { id: 'v27_travessia', atividades: ['lancamento', 'supressao'], secao: 'Linha', label: "Travessia de curso d'água sem assoreamento ou dano às margens", criticidade: 'Alta', tipoObra: ['linha'] },
+];
+const _FLASH_IDS_VERIF_2027 = new Set(FLASH_VERIFICACOES_2027.map(i => i.id));
+function flashUsaModelo2027(frenteId) {
+  return typeof SIF_OBRAS_HISTORICO !== 'undefined' && !SIF_OBRAS_HISTORICO.includes(frenteId);
+}
 // Pedido Tiago 28/12/2026: o Flash Report diário volta a ser IGUAL ao do fim
 // de novembro em TODAS as obras, inclusive nas novas (Nova Mamoré II, LDAT
 // Pimenta Bueno/Cacoal, LDAT Cerejeiras/Corumbiara): 13 verificações, sem
@@ -63776,12 +63839,16 @@ function flashListaVerificacoes(frenteId, respostasVerif) {
   // Registro já preenchido: abre sempre com o checklist com que foi feito
   // (inclusive registros antigos das 3 obras novas, feitos antes de 12/12).
   const ks = Object.keys(respostasVerif || {});
+  const _tipo27 = flashTipoFrente(frenteId);
+  const lista2027 = () => FLASH_VERIFICACOES_2027.filter(it => !it.tipoObra || (_tipo27 && it.tipoObra.includes(_tipo27)));
+  if (ks.some(k => _FLASH_IDS_VERIF_2027.has(k))) return lista2027();
   const temV1 = ks.some(k => _FLASH_IDS_VERIF_V1.has(k)), temV2 = ks.some(k => _FLASH_IDS_VERIF_V2.has(k));
   if (temV2 && !temV1) return FLASH_VERIFICACOES;
   const v1DaObra = () => { const t = flashTipoFrente(frenteId); return FLASH_VERIFICACOES_V1.filter(it => !it.tipoObra || (t && it.tipoObra.includes(t))); };
   if (temV1 && !temV2) return v1DaObra();
   // Registro novo (ainda sem respostas): decide pela obra.
-  return flashFRNovo(frenteId) ? FLASH_VERIFICACOES : v1DaObra();
+  if (flashFRNovo(frenteId)) return FLASH_VERIFICACOES;
+  return flashUsaModelo2027(frenteId) ? lista2027() : v1DaObra();
 }
 // Tipo real da obra ('canteiro'/'linha'), lido de FLASH_FRENTES — mesmo
 // padrão de lookup já usado em flashOpcoesFrenteServico().
@@ -64710,22 +64777,76 @@ function flashNovoForm(frenteIdPreSelecionado) {
     ckAtividades: {}, ckVerificacoes: {}, ckOcorrencias: {},
     respostasAtividades: {}, respostasVerificacoes: {}, temSupressao: false, respostasSupressao: {}, obsItens: {},
     prazoItens: {}, dataCumprimentoItens: {}, statusCumprimentoItens: {}, fotosCumprimentoItens: {},
-    severidadeItens: {}, classeResiduoItens: {},
+    severidadeItens: {}, classeResiduoItens: {}, localItens: {}, fotosNCItens: {},
+    horaVistoria: new Date().toTimeString().slice(0, 5), resumoDia: '',
     outrasVerificacoes: [],
     outraativ: '', outraocorr: '', atividades: '', amanha: '', obs: '', fotos: [],
     orientacaoVerbal: false, orientacaoPara: '', orientacaoPrazo: '',
     orientacaoDataCumprimento: '', orientacaoStatusCumprimento: '',
   };
   window._flashData.empresaExecutora = flashEmpresaPadrao(window._flashData.frenteId);
+  const _frCad = FLASH_FRENTES.find(f => f.id === window._flashData.frenteId);
+  if (_frCad && _frCad.fiscalExpedian) window._flashData.fiscal = _frCad.fiscalExpedian;
 }
 if (!window._flashData) flashNovoForm();
 if (window._flashHistorico === undefined) window._flashHistorico = null;
 if (window._flashMostrarForm === undefined) window._flashMostrarForm = false;
 if (window._flashRegistroAtualId === undefined) window._flashRegistroAtualId = null;
 
-function flashAbrirNovo(frenteIdPreSelecionado) {
+/* -- Rascunho do Flash Report no aparelho (pedido 28/12/2026): 66% dos FRs de
+   2026 entraram no dia seguinte. O formulário é guardado sozinho no próprio
+   celular/computador (IndexedDB — cabe foto, ao contrário do localStorage) a
+   cada poucos segundos, mesmo sem internet; ao abrir "Novo FR" da mesma obra,
+   o app oferece continuar de onde parou. O salvar normal já funciona offline
+   (fila de sincronização do dbInserir). -- */
+function _flashIdb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('expedian_rascunhos', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('fr'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function flashRascunhoSalvar() {
+  try {
+    const d = window._flashData;
+    if (!d || !window._flashMostrarForm || window._flashRegistroAtualId) return;
+    const snap = JSON.stringify(d);
+    if (snap === window._flashRascunhoUltimo) return;
+    const db = await _flashIdb();
+    await new Promise((res, rej) => { const tx = db.transaction('fr', 'readwrite'); tx.objectStore('fr').put({ salvoEm: new Date().toISOString(), dados: JSON.parse(snap) }, 'fr_' + d.frenteId); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    window._flashRascunhoUltimo = snap; window._flashRascunhoEm = new Date();
+    const el = document.getElementById('flash-rascunho-status'); if (el) el.textContent = '💾 Rascunho guardado neste aparelho às ' + window._flashRascunhoEm.toLocaleTimeString('pt-BR').slice(0, 5);
+  } catch (e) { console.warn('[FR] rascunho não salvo', e); }
+}
+async function flashRascunhoLer(frenteId) {
+  try {
+    const db = await _flashIdb();
+    return await new Promise((res) => { const tx = db.transaction('fr', 'readonly'); const g = tx.objectStore('fr').get('fr_' + frenteId); g.onsuccess = () => res(g.result || null); g.onerror = () => res(null); });
+  } catch (e) { return null; }
+}
+async function flashRascunhoApagar(frenteId) {
+  try { const db = await _flashIdb(); const tx = db.transaction('fr', 'readwrite'); tx.objectStore('fr').delete('fr_' + frenteId); } catch (e) {}
+  window._flashRascunhoUltimo = null;
+}
+function flashHtmlStatusRascunho() {
+  if (window._flashRegistroAtualId) return '';
+  if (!window._flashRascunhoTimer) window._flashRascunhoTimer = setInterval(() => { if (window._flashMostrarForm && currentPage === 'checklist_flash') flashRascunhoSalvar(); }, 8000);
+  return `<div id="flash-rascunho-status" style="font-size:.68rem;color:var(--text-muted);margin-bottom:8px">${window._flashRascunhoEm ? '💾 Rascunho guardado neste aparelho às ' + window._flashRascunhoEm.toLocaleTimeString('pt-BR').slice(0, 5) : '💾 O rascunho é guardado sozinho neste aparelho (funciona sem internet).'}</div>`;
+}
+async function flashAbrirNovo(frenteIdPreSelecionado) {
   flashNovoForm(frenteIdPreSelecionado);
   window._flashRegistroAtualId = null;
+  window._flashRascunhoUltimo = null; window._flashRascunhoEm = null;
+  const fid = window._flashData.frenteId;
+  const rasc = await flashRascunhoLer(fid);
+  if (rasc && rasc.dados) {
+    const quando = new Date(rasc.salvoEm).toLocaleString('pt-BR').slice(0, 16);
+    if (confirm('Existe um rascunho deste Flash Report guardado neste aparelho (' + quando + ').\n\nOK = continuar de onde parou\nCancelar = começar um novo (o rascunho é descartado)')) {
+      window._flashData = rasc.dados;
+    } else {
+      await flashRascunhoApagar(fid);
+    }
+  }
   window._flashMostrarForm = true;
   navigate('checklist_flash');
 }
@@ -64742,6 +64863,9 @@ async function flashEditarRegistro(id) {
   if (!f) { showToast('⚠️ Registro não encontrado.'); return; }
   showSyncStatus('Carregando fotos...');
   const fotosHidratadas = await flashHidratarFotos(f.fotos || []);
+  const _fotosNCH = await flashHidratarMapaFotos(f.FotosNCItens || {});
+  const _fotosCumprH = await flashHidratarMapaFotos(f.FotosCumprimentoItens || {});
+  const _outrasH = await flashHidratarOutras(f.OutrasVerificacoes || []);
   showSyncStatus('', '', 1);
   window._flashData = {
     modelo: f.Modelo === 'v2' ? 'v2' : 'v1',
@@ -64750,11 +64874,11 @@ async function flashEditarRegistro(id) {
     equipe: f.Equipe || '', fiscal: f.Fiscal || '',
     ckAtividades: Object.assign({}, f.ckAtividades || {}), ckVerificacoes: Object.assign({}, f.ckVerificacoes || {}), ckOcorrencias: Object.assign({}, f.ckOcorrencias || {}),
     respostasAtividades: Object.assign({}, f.RespostasAtividades || {}), respostasVerificacoes: Object.assign({}, f.RespostasVerificacoes || {}),
-    temSupressao: !!f.TemSupressao, respostasSupressao: Object.assign({}, f.RespostasSupressao || {}), obsItens: Object.assign({}, f.ObsItens || {}),
+    temSupressao: !!f.TemSupressao, respostasSupressao: Object.assign({}, f.RespostasSupressao || {}), obsItens: _flashObsSemLocal(f.ObsItens, f.LocalItens), localItens: Object.assign({}, f.LocalItens || {}),
     prazoItens: Object.assign({}, f.PrazoItens || {}), dataCumprimentoItens: Object.assign({}, f.DataCumprimentoItens || {}), statusCumprimentoItens: Object.assign({}, f.StatusCumprimentoItens || {}),
-    fotosCumprimentoItens: Object.assign({}, f.FotosCumprimentoItens || {}),
+    fotosCumprimentoItens: _fotosCumprH, fotosNCItens: _fotosNCH, horaVistoria: f.HoraVistoria || '', resumoDia: f.ResumoDia || '',
     severidadeItens: Object.assign({}, f.SeveridadeItens || {}), classeResiduoItens: Object.assign({}, f.ClasseResiduoItens || {}),
-    outrasVerificacoes: (f.OutrasVerificacoes || []).map(o => ({ ...o, fotosCumprimento: (o.fotosCumprimento || []).map(x => ({ ...x })) })),
+    outrasVerificacoes: _outrasH,
     outraativ: f.OutraAtividade || '', outraocorr: f.OutraOcorrencia || '',
     atividades: f.Atividades || '', amanha: f.PrevisaoAmanha || '', obs: f.Observacoes || '',
     fotos: (fotosHidratadas || []).map(x => ({ ...x })),
@@ -65026,15 +65150,116 @@ function flashResponderOutraVerificacao(id, valor) {
   if (o) o.resposta = valor;
   navigate('checklist_flash');
 }
+// Prazo sugerido pela criticidade do item (pedido 28/12/2026) — Alta 2 dias,
+// Média 5, Baixa 7, contados da data do FR. O fiscal pode alterar.
+const FLASH_PRAZO_DIAS = { 'Alta': 2, 'Média': 5, 'Baixa': 7 };
+function flashSomarDias(dataStr, dias) {
+  const dt = new Date((dataStr || new Date().toISOString().slice(0, 10)) + 'T12:00'); dt.setDate(dt.getDate() + dias);
+  return dt.toISOString().slice(0, 10);
+}
 function flashResponderVerificacao(id, valor) {
-  if (!window._flashData.respostasVerificacoes) window._flashData.respostasVerificacoes = {};
-  window._flashData.respostasVerificacoes[id] = valor;
+  const d = window._flashData;
+  if (!d.respostasVerificacoes) d.respostasVerificacoes = {};
+  d.respostasVerificacoes[id] = valor;
+  if (valor === 'NC') {
+    if (!d.prazoItens) d.prazoItens = {};
+    if (!d.prazoItens[id]) {
+      const it = flashListaVerificacoes(d.frenteId, d.respostasVerificacoes).find(i => i.id === id);
+      d.prazoItens[id] = flashSomarDias(d.data, FLASH_PRAZO_DIAS[(it && it.criticidade) || 'Média'] || 5);
+    }
+  } else if (d.prazoItens && d.prazoItens[id] && !(d.dataCumprimentoItens || {})[id]) {
+    delete d.prazoItens[id];
+  }
   navigate('checklist_flash');
+}
+function flashValidarDatas(d) {
+  const hoje = new Date().toISOString().slice(0, 10);
+  const ok = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && s >= '2025-01-01' && s <= '2030-12-31';
+  if (!ok(d.data)) return 'Data do Flash Report inválida (' + (d.data || 'vazia') + ').';
+  if (d.data > hoje) return 'A data do Flash Report não pode ser futura.';
+  for (const [k, v] of Object.entries(d.prazoItens || {})) { if (v && (!ok(v) || v < d.data)) return 'Prazo de correção inválido em um item (' + v + ') — precisa ser igual ou depois da data do FR.'; }
+  for (const [k, v] of Object.entries(d.dataCumprimentoItens || {})) { if (v && (!ok(v) || v > hoje)) return 'Data de cumprimento inválida em um item (' + v + ').'; }
+  if (d.orientacaoPrazo && !ok(d.orientacaoPrazo)) return 'Prazo da orientação verbal inválido.';
+  return '';
 }
 function flashResponderSupressao(cod, valor) {
   if (!window._flashData.respostasSupressao) window._flashData.respostasSupressao = {};
   window._flashData.respostasSupressao[cod] = valor;
   navigate('checklist_flash');
+}
+/* -- Foto da NC ("antes"), ligada ao item (pedido 28/12/2026): em 2026 eram
+   24 fotos soltas por FR e a notificação tinha que garimpar a foto do
+   problema. A foto do cumprimento ("depois") continua no bloco de prazo. -- */
+function _flashHtmlFotosNC(id, fotos) {
+  const lista = fotos || [];
+  const idAttr = String(id).replace(/'/g, "\\'");
+  return `<div style="margin-top:4px">
+    <label class="btn-secondary" style="padding:3px 9px;font-size:.66rem;cursor:pointer;display:inline-block;border-color:var(--red);color:var(--red)">📷 Foto da NC (antes)
+      <input type="file" accept="image/*" multiple style="display:none" onchange="flashNCCarregarFotos('${idAttr}', event)">
+    </label>
+    ${lista.length ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px">${lista.map((f, i) => `
+      <div style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:4px;text-align:center">
+        ${f.dataUrl ? `<img src="${f.dataUrl}" style="width:100%;height:70px;object-fit:cover;border-radius:4px">` : '<div style="font-size:.62rem;padding:20px 0">📷 foto salva</div>'}
+        <span onclick="flashNCRemFoto('${idAttr}', ${i})" style="cursor:pointer;color:var(--red);font-size:.62rem">✕ remover</span>
+      </div>`).join('')}</div>` : ''}
+  </div>`;
+}
+function flashNCCarregarFotos(id, event) {
+  const files = Array.from(event.target.files || []); if (!files.length) return;
+  if (!window._flashData.fotosNCItens) window._flashData.fotosNCItens = {};
+  if (!Array.isArray(window._flashData.fotosNCItens[id])) window._flashData.fotosNCItens[id] = [];
+  showToast('📷 Processando ' + files.length + ' foto' + (files.length === 1 ? '' : 's') + '...');
+  Promise.all(files.map(file => _eroRedimensionarFoto(file).then(({ dataUrl, horizontal }) => ({ desc: '', dataUrl, horizontal }))))
+    .then(novas => { window._flashData.fotosNCItens[id].push(...novas); navigate('checklist_flash'); });
+  event.target.value = '';
+}
+function flashNCRemFoto(id, idx) {
+  const arr = window._flashData.fotosNCItens && window._flashData.fotosNCItens[id];
+  if (arr) arr.splice(idx, 1);
+  navigate('checklist_flash');
+}
+// Mapas {itemId: [fotos]} — enviar pro OneDrive ao salvar / baixar ao abrir.
+async function flashPrepararMapaFotos(mapa, dataStr) {
+  const out = {};
+  for (const k of Object.keys(mapa || {})) out[k] = await flashPrepararFotosParaSalvar(mapa[k] || [], dataStr);
+  return out;
+}
+async function flashHidratarMapaFotos(mapa) {
+  const out = {};
+  for (const k of Object.keys(mapa || {})) out[k] = await flashHidratarFotos(mapa[k] || []);
+  return out;
+}
+async function flashPrepararOutrasParaSalvar(outras, dataStr) {
+  const out = [];
+  for (const o of (outras || [])) out.push({ ...o, fotosCumprimento: await flashPrepararFotosParaSalvar(o.fotosCumprimento || [], dataStr) });
+  return out;
+}
+async function flashHidratarOutras(outras) {
+  const out = [];
+  for (const o of (outras || [])) out.push({ ...o, fotosCumprimento: await flashHidratarFotos(o.fotosCumprimento || []) });
+  return out;
+}
+function flashLocalItem(id, valor) {
+  if (!window._flashData.localItens) window._flashData.localItens = {};
+  window._flashData.localItens[id] = valor;
+}
+// Ao salvar, o local entra no começo do texto da NC ("📍 Poste 12 — ...") —
+// assim aparece sozinho no PDF, na leitura e na Notificação gerada do FR.
+function _flashObsComLocal(obsItens, localItens) {
+  const out = Object.assign({}, obsItens || {});
+  Object.keys(localItens || {}).forEach(k => {
+    const loc = String(localItens[k] || '').trim(); if (!loc) return;
+    const base = String(out[k] || '').replace(/^(📍 |Local: )[^—]*— /, '');
+    // Prefixo em texto simples (sem emoji): a fonte padrão do PDF não tem o 📍
+    // e corromperia a linha inteira no documento exportado.
+    out[k] = 'Local: ' + loc + ' — ' + base;
+  });
+  return out;
+}
+function _flashObsSemLocal(obsItens, localItens) {
+  const out = Object.assign({}, obsItens || {});
+  Object.keys(localItens || {}).forEach(k => { if (localItens[k] && typeof out[k] === 'string') out[k] = out[k].replace(/^(📍 |Local: )[^—]*— /, ''); });
+  return out;
 }
 function flashObsItem(id, valor) {
   if (!window._flashData.obsItens) window._flashData.obsItens = {};
@@ -65106,7 +65331,7 @@ function flashHtmlAtividadesV2(d) {
   const resp = d.respostasAtividades || {};
   return `
   <div style="margin:10px 0 6px;font-size:.82rem;font-weight:700">✅ Atividades Acompanhadas no Dia</div>
-  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px">
+  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px;margin-bottom:10px">
     ${FLASH_ATIVIDADES.map(it => {
       const marcada = flashAtividadeFoiAcompanhada(resp[it.id]);
       return `
@@ -65133,6 +65358,115 @@ function _flashBotoesConformidade(fn, id, valorAtual) {
     <button type="button" class="btn-secondary" style="padding:2px 7px;font-size:.64rem;${valorAtual==='NA'?'background:var(--text-muted);color:#fff;border-color:var(--text-muted)':''}" onclick="${fn}('${id}','NA')">NA</button>
   </div>`;
 }
+/* -- Pendências dos Flash Reports anteriores da mesma obra (pedido 28/12/2026):
+   em 2026 ~190 prazos venceram sem baixa porque a conferência do dia seguinte
+   era escrita à mão. Agora o FR novo já abre listando o que ficou NC e não
+   foi dado como Atendido/Finalizado; "Resolvido" grava a baixa no FR de
+   origem (data = data deste FR) e anota no campo de observações deste FR. -- */
+function flashPendenciasAnteriores(frenteId, ateData) {
+  const out = [];
+  const resolvido = (st, dt) => st === 'Atendido' || st === 'Finalizado' || (!!dt && st !== 'Pendente');
+  (window._flashHistorico || []).filter(f => f.FrenteId === frenteId && (f.Data || '') < (ateData || '9999')).forEach(f => {
+    const rv = f.RespostasVerificacoes || {}, st = f.StatusCumprimentoItens || {}, dc = f.DataCumprimentoItens || {}, pz = f.PrazoItens || {}, ob = f.ObsItens || {};
+    const lista = flashListaVerificacoes(f.FrenteId, rv);
+    Object.keys(rv).forEach(k => {
+      if (rv[k] !== 'NC' || resolvido(st[k], dc[k])) return;
+      const it = lista.find(i => i.id === k) || FLASH_VERIFICACOES_V1.find(i => i.id === k) || FLASH_VERIFICACOES.find(i => i.id === k);
+      out.push({ frId: f.Id, data: f.Data, itemId: k, tipo: 'item', label: it ? it.label : k, obs: ob[k] || '', prazo: pz[k] || '' });
+    });
+    const rs = f.RespostasSupressao || {};
+    Object.keys(rs).forEach(k => {
+      if (rs[k] !== 'NC' || resolvido(st[k], dc[k])) return;
+      let label = k; (FLASH_ITENS_SUPRESSAO || []).forEach(s => (s.itens || []).forEach(i => { if (i.cod === k) label = i.texto || i.label || k; }));
+      out.push({ frId: f.Id, data: f.Data, itemId: k, tipo: 'item', label, obs: ob[k] || '', prazo: pz[k] || '' });
+    });
+    (f.OutrasVerificacoes || []).forEach(o => {
+      if (!o || o.resposta !== 'NC' || resolvido(o.statusCumprimento, o.dataCumprimento)) return;
+      out.push({ frId: f.Id, data: f.Data, itemId: o.id, tipo: 'outra', label: o.descricao || '(outra verificação)', obs: o.obs || '', prazo: o.prazo || '' });
+    });
+    // Orientação verbal também vira pendência até ser dada como cumprida (28/12/2026).
+    if ((f.OrientacaoVerbal === true || f.OrientacaoVerbal === 'True') && !resolvido(f.OrientacaoStatusCumprimento, f.OrientacaoDataCumprimento)) {
+      out.push({ frId: f.Id, data: f.Data, itemId: 'orientacao', tipo: 'orientacao', label: '🗣️ Orientação verbal' + (f.OrientacaoPara ? ' para ' + f.OrientacaoPara : ''), obs: f.Observacoes ? String(f.Observacoes).slice(0, 160) : '', prazo: f.OrientacaoPrazo || '' });
+    }
+  });
+  return out.sort((a, b) => (b.data || '').localeCompare(a.data || ''));
+}
+function flashHtmlPendenciasAnteriores(d) {
+  if (window._flashRegistroAtualId) return '';
+  const pend = flashPendenciasAnteriores(d.frenteId, d.data);
+  if (!pend.length) return `<div style="margin-bottom:12px;padding:8px 12px;border-radius:8px;background:var(--green-pale);font-size:.76rem;color:var(--green-main);font-weight:700">✅ Nenhuma pendência em aberto nos Flash Reports anteriores desta obra.</div>`;
+  const hoje = d.data || new Date().toISOString().slice(0, 10);
+  const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const mostrar = window._flashPendTodas ? pend : pend.slice(0, 15);
+  return `
+  <div style="margin-bottom:14px;padding:10px 12px;border-radius:8px;border:1.5px solid #d97706;background:#fff8e6">
+    <div style="font-size:.82rem;font-weight:800;margin-bottom:4px">⏳ Pendências dos Flash Reports anteriores (${pend.length})</div>
+    <div style="font-size:.7rem;color:var(--text-muted);margin-bottom:8px">Confira em campo. Se foi corrigido, clique em <b>Resolvido</b>: a baixa é gravada no FR de origem com a data deste FR.</div>
+    ${mostrar.map(p => {
+      const venc = p.prazo && p.prazo < hoje;
+      return `<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;padding:6px 0;border-top:1px solid rgba(0,0,0,.06);flex-wrap:wrap">
+        <div style="flex:1;min-width:220px;font-size:.74rem"><b>${esc(p.label)}</b>${p.obs ? '<br><span style="color:var(--text-muted)">' + esc(p.obs) + '</span>' : ''}
+          <br><span style="font-size:.68rem;color:var(--text-muted)">FR de ${p.data ? new Date(p.data + 'T12:00').toLocaleDateString('pt-BR') : '—'}${p.prazo ? ' · prazo ' + new Date(p.prazo + 'T12:00').toLocaleDateString('pt-BR') : ''}</span>
+          ${venc ? '<span style="font-size:.66rem;font-weight:800;color:var(--red)"> · VENCIDO</span>' : ''}</div>
+        <button class="btn-secondary" style="font-size:.7rem;padding:4px 10px;background:var(--green-pale);color:var(--green-main)" onclick="flashResolverPendenciaAnterior(${JSON.stringify(p.frId).replace(/"/g, '&quot;')}, '${String(p.itemId).replace(/'/g, "\\'")}', '${p.tipo}')">✅ Resolvido</button>
+      </div>`;
+    }).join('')}
+    ${pend.length > 15 && !window._flashPendTodas ? `<button class="btn-secondary" style="font-size:.7rem;margin-top:6px" onclick="window._flashPendTodas=true;navigate('checklist_flash')">Ver todas (${pend.length})</button>` : ''}
+  </div>`;
+}
+async function flashResolverPendenciaAnterior(frId, itemId, tipo) {
+  const f = (window._flashHistorico || []).find(r => String(r.Id) === String(frId)); if (!f) { showToast('⚠️ FR de origem não encontrado.'); return; }
+  const d = window._flashData || {};
+  const hoje = d.data || new Date().toISOString().slice(0, 10);
+  let mud, label = itemId;
+  if (tipo === 'orientacao') {
+    label = 'Orientação verbal' + (f.OrientacaoPara ? ' para ' + f.OrientacaoPara : '');
+    mud = { OrientacaoDataCumprimento: hoje, OrientacaoStatusCumprimento: 'Atendido' };
+  } else if (tipo === 'outra') {
+    const ov = (f.OutrasVerificacoes || []).map(o => { if (o.id === itemId) { label = o.descricao || label; return { ...o, dataCumprimento: hoje, statusCumprimento: 'Atendido' }; } return o; });
+    mud = { OutrasVerificacoes: ov };
+  } else {
+    const it = flashListaVerificacoes(f.FrenteId, f.RespostasVerificacoes || {}).find(i => i.id === itemId); if (it) label = it.label;
+    mud = { DataCumprimentoItens: { ...(f.DataCumprimentoItens || {}), [itemId]: hoje }, StatusCumprimentoItens: { ...(f.StatusCumprimentoItens || {}), [itemId]: 'Atendido' } };
+  }
+  mud.ModificadoEm = new Date().toISOString();
+  showSyncStatus('Dando baixa na pendência...');
+  const ok = await dbAtualizar('FlashReportsEnergisa', f.Id, mud);
+  showSyncStatus(ok ? 'Baixa registrada!' : 'Falha ao gravar', ok ? 'ok' : 'err', ok ? 2500 : 5000);
+  if (!ok) { showToast('❌ Não foi possível gravar a baixa.'); return; }
+  Object.assign(f, mud);
+  const dataOrig = f.Data ? new Date(f.Data + 'T12:00').toLocaleDateString('pt-BR') : '';
+  d.obs = (d.obs ? d.obs + '\n' : '') + '[OK] Verificado em campo: pendência do FR de ' + dataOrig + ' resolvida — ' + label + '.';
+  showToast('✅ Pendência baixada.');
+  navigate('checklist_flash');
+}
+/* -- Resumo do dia (pedido 28/12/2026): bloco automático no fim do FR, no PDF
+   e no registro (ResumoDia) — o fiscal da Energisa entende a obra em 1 linha. -- */
+function flashTextoResumoDia(d) {
+  if (!d) return '';
+  const itens = flashVerificacoesAplicaveis(d.respostasAtividades, d.frenteId, d.respostasVerificacoes);
+  const rv = d.respostasVerificacoes || {};
+  let c = 0, nc = 0, na = 0;
+  itens.forEach(it => { if (rv[it.id] === 'C') c++; else if (rv[it.id] === 'NC') nc++; else if (rv[it.id] === 'NA') na++; });
+  (d.outrasVerificacoes || []).forEach(o => { if (o.resposta === 'C') c++; else if (o.resposta === 'NC') nc++; });
+  Object.values(d.respostasSupressao || {}).forEach(v => { if (v === 'C') c++; else if (v === 'NC') nc++; });
+  const resolvidas = (String(d.obs || '').match(/(✅|\[OK\]) Verificado em campo: pendência/g) || []).length;
+  const abertas = (window._flashHistorico ? flashPendenciasAnteriores(d.frenteId, d.data).length : 0);
+  const ativs = FLASH_ATIVIDADES.filter(a => flashAtividadeFoiAcompanhada((d.respostasAtividades || {})[a.id])).map(a => a.label);
+  const partes = [];
+  partes.push(c + ' item(ns) conforme(s), ' + nc + ' não conformidade(s) nova(s)' + (na ? ', ' + na + ' não aplicável(is)' : '') + '.');
+  partes.push(resolvidas + ' pendência(s) anterior(es) resolvida(s) hoje; ' + abertas + ' pendência(s) de dias anteriores ainda em aberto.');
+  if (ativs.length) partes.push('Atividades acompanhadas: ' + ativs.join(', ') + '.');
+  if (d.orientacaoVerbal) partes.push('Houve orientação verbal em campo' + (d.orientacaoPrazo ? ' (prazo ' + new Date(d.orientacaoPrazo + 'T12:00').toLocaleDateString('pt-BR') + ')' : '') + '.');
+  return partes.join(' ');
+}
+function flashHtmlResumoDia(d) {
+  if (d.modelo !== 'v2') return '';
+  return `<div style="margin:6px 0 14px;padding:10px 12px;border-radius:8px;background:var(--surface2);border-left:4px solid var(--brand-brown,#3F261F)">
+    <div style="font-size:.8rem;font-weight:800;margin-bottom:4px">📋 Resumo do dia <span style="font-weight:400;color:var(--text-muted);font-size:.7rem">(automático — vai no PDF)</span></div>
+    <div style="font-size:.76rem">${flashTextoResumoDia(d).replace(/</g, '&lt;')}</div>
+  </div>`;
+}
 function flashHtmlVerificacoesTabela(d) {
   const resp = d.respostasVerificacoes || {};
   const obsItens = d.obsItens || {};
@@ -65149,11 +65483,14 @@ function flashHtmlVerificacoesTabela(d) {
       _flashVerifSecaoAnt = it.secao;
       headerSecao = `<tr><td colspan="4" style="padding:10px 6px 3px;font-size:.68rem;font-weight:800;color:var(--brand-brown,#3F261F);text-transform:uppercase;letter-spacing:.04em">${it.secao}</td></tr>`;
     }
+    const atvLig = (it.atividades || []).filter(a => flashAtividadeFoiAcompanhada((d.respostasAtividades || {})[a]));
+    const destaque = atvLig.length ? 'background:#fff8e6;' : '';
+    const tagLig = atvLig.length ? `<div style="font-size:.64rem;font-weight:700;color:#b45309;margin-top:2px">⚡ ligado a: ${atvLig.map(a => (FLASH_ATIVIDADES.find(x => x.id === a) || {}).label || a).join(', ')}</div>` : '';
     const avisoBloqueante = (it.bloqueante && r === 'NC') ? `<div style="margin-top:4px;font-size:.68rem;font-weight:700;color:var(--red)">⛔ Item bloqueante — Não Conforme aqui pode justificar paralisação da atividade.</div>` : '';
     return headerSecao + `
-    <tr>
+    <tr style="${destaque}">
       <td style="padding:5px 6px;border-bottom:1px solid var(--border);vertical-align:top">${_flashBotoesConformidade('flashResponderVerificacao', it.id, r)}</td>
-      <td style="padding:5px 6px;border-bottom:1px solid var(--border);font-size:.76rem;vertical-align:top">${it.bloqueante ? '<span style="color:var(--red)" title="Item bloqueante">⛔ </span>' : ''}${it.label}${r==='NC' ? `<textarea placeholder="Descreva a não conformidade..." oninput="flashObsItem('${it.id}', this.value)" style="width:100%;margin-top:5px;font-size:.72rem;padding:4px 7px;border:1px solid var(--border);border-radius:5px;font-family:inherit" rows="2">${((obsItens[it.id]) || '').replace(/</g,'&lt;')}</textarea>${avisoBloqueante}${flashHtmlSeveridadeItem(it.id, (d.severidadeItens||{})[it.id])}${FLASH_ITENS_RESIDUO_IDS.includes(it.id) ? flashHtmlClasseResiduoItem(it.id, (d.classeResiduoItens||{})[it.id]) : ''}${flashHtmlReincidenciaBadge(d.frenteId, d.frenteServico, it.id)}${flashHtmlPrazoCumprimentoItem(it.id, (d.prazoItens||{})[it.id], (d.dataCumprimentoItens||{})[it.id], (d.statusCumprimentoItens||{})[it.id], (d.fotosCumprimentoItens||{})[it.id])}` : ''}</td>
+      <td style="padding:5px 6px;border-bottom:1px solid var(--border);font-size:.76rem;vertical-align:top">${it.bloqueante ? '<span style="color:var(--red)" title="Item bloqueante">⛔ </span>' : ''}${it.label}${tagLig}${r==='NC' ? `<textarea placeholder="Descreva a não conformidade..." oninput="flashObsItem('${it.id}', this.value)" style="width:100%;margin-top:5px;font-size:.72rem;padding:4px 7px;border:1px solid var(--border);border-radius:5px;font-family:inherit" rows="2">${((obsItens[it.id]) || '').replace(/</g,'&lt;')}</textarea><input placeholder="📍 Local: poste / vão / torre ou setor" value="${String((d.localItens || {})[it.id] || '').replace(/"/g, '&quot;')}" oninput="flashLocalItem('${it.id}', this.value)" style="width:100%;margin-top:4px;font-size:.72rem;padding:4px 7px;border:1px solid var(--border);border-radius:5px;font-family:inherit">${_flashHtmlFotosNC(it.id, (d.fotosNCItens || {})[it.id])}${avisoBloqueante}${flashHtmlSeveridadeItem(it.id, (d.severidadeItens||{})[it.id])}${FLASH_ITENS_RESIDUO_IDS.includes(it.id) ? flashHtmlClasseResiduoItem(it.id, (d.classeResiduoItens||{})[it.id]) : ''}${flashHtmlReincidenciaBadge(d.frenteId, d.frenteServico, it.id)}${flashHtmlPrazoCumprimentoItem(it.id, (d.prazoItens||{})[it.id], (d.dataCumprimentoItens||{})[it.id], (d.statusCumprimentoItens||{})[it.id], (d.fotosCumprimentoItens||{})[it.id])}` : ''}</td>
       <td style="padding:5px 6px;border-bottom:1px solid var(--border);font-size:.76rem;text-align:center;vertical-align:top">${FLASH_CRIT_ABREV[it.criticidade] || '—'}</td>
       <td style="padding:5px 6px;border-bottom:1px solid var(--border);font-size:.76rem;text-align:center;vertical-align:top">${peso}</td>
     </tr>`;
@@ -65287,10 +65624,15 @@ function flashCarregarFoto(event, idx) {
 }
 /* -- Seleciona várias fotos de uma vez (input multiple) e adiciona todas
    já processadas, sem precisar clicar "Adicionar foto" uma vez por imagem. -- */
+const FLASH_LIMITE_FOTOS_GERAIS = 10;
 function flashCarregarFotosMultiplas(event) {
   const files = Array.from(event.target.files || []);
   if (!files.length) return;
   if (!Array.isArray(window._flashData.fotos)) window._flashData.fotos = [];
+  // Limite sugerido de 10 fotos gerais (em 2026 a média foi 24 por FR, o que deixou o banco pesado).
+  // A foto de cada NC vai no próprio item, não aqui.
+  const _total = window._flashData.fotos.length + files.length;
+  if (_total > FLASH_LIMITE_FOTOS_GERAIS && !confirm('Este FR ficará com ' + _total + ' fotos gerais (limite sugerido: ' + FLASH_LIMITE_FOTOS_GERAIS + ').\n\nFoto de não conformidade deve ir no próprio item (📷 Foto da NC). Adicionar mesmo assim?')) { event.target.value = ''; return; }
   showToast('📷 Processando ' + files.length + ' foto' + (files.length === 1 ? '' : 's') + '...');
   Promise.all(files.map(file => _eroRedimensionarFoto(file).then(({ dataUrl, horizontal }) => ({ desc: '', dataUrl, horizontal }))))
     .then(novas => { window._flashData.fotos.push(...novas); navigate('checklist_flash'); });
@@ -65386,10 +65728,17 @@ async function flashSalvar() {
   const d = window._flashData;
   if (!d.frenteId) { showToast('⚠️ Selecione a frente/empreiteira.'); return; }
   if (!d.data) { showToast('⚠️ Informe a data.'); return; }
+  // Validação de datas (em 2026 apareceram datas como "20206" que quebravam prazos).
+  const _err = flashValidarDatas(d);
+  if (_err) { showToast('⚠️ ' + _err); return; }
   const frente = FLASH_FRENTES.find(f => f.id === d.frenteId);
   const editandoId = window._flashRegistroAtualId;
   showSyncStatus('Enviando fotos...');
   const fotosParaSalvar = await flashPrepararFotosParaSalvar(d.fotos || [], d.data);
+  const fotosNCParaSalvar = await flashPrepararMapaFotos(d.fotosNCItens || {}, d.data);
+  const fotosCumprParaSalvar = await flashPrepararMapaFotos(d.fotosCumprimentoItens || {}, d.data);
+  const outrasParaSalvar = await flashPrepararOutrasParaSalvar(d.outrasVerificacoes || [], d.data);
+  d.resumoDia = flashTextoResumoDia(d);
   const registro = {
     Title: 'Flash Report — ' + (frente ? frente.nome : d.frenteId) + ' — ' + d.data,
     FrenteId: d.frenteId, FrenteNome: frente ? frente.nome : d.frenteId, Empreiteira: (d.empresaExecutora != null && d.empresaExecutora !== '') ? d.empresaExecutora : (frente ? frente.empreiteira : ''),
@@ -65401,11 +65750,14 @@ async function flashSalvar() {
     Modelo: d.modelo === 'v2' ? 'v2' : 'v1',
     ckAtividades: d.ckAtividades || {}, ckVerificacoes: d.ckVerificacoes || {}, ckOcorrencias: d.ckOcorrencias || {},
     RespostasAtividades: d.respostasAtividades || {}, RespostasVerificacoes: d.respostasVerificacoes || {},
-    TemSupressao: !!d.temSupressao, RespostasSupressao: d.respostasSupressao || {}, ObsItens: d.obsItens || {},
+    TemSupressao: !!d.temSupressao, RespostasSupressao: d.respostasSupressao || {}, ObsItens: _flashObsComLocal(d.obsItens, d.localItens),
+    LocalItens: d.localItens || {},
     PrazoItens: d.prazoItens || {}, DataCumprimentoItens: d.dataCumprimentoItens || {}, StatusCumprimentoItens: d.statusCumprimentoItens || {},
-    FotosCumprimentoItens: d.fotosCumprimentoItens || {},
+    FotosCumprimentoItens: fotosCumprParaSalvar,
+    FotosNCItens: fotosNCParaSalvar,
+    HoraVistoria: d.horaVistoria || '', ResumoDia: d.resumoDia || '',
     SeveridadeItens: d.severidadeItens || {}, ClasseResiduoItens: d.classeResiduoItens || {},
-    OutrasVerificacoes: d.outrasVerificacoes || [],
+    OutrasVerificacoes: outrasParaSalvar,
     fotos: fotosParaSalvar,
     Visualizado: false,
   };
@@ -65424,6 +65776,7 @@ async function flashSalvar() {
   showToast(!ok ? '❌ Erro ao salvar.' : offline ? '📵 Sem conexão — salvo neste aparelho, vai sincronizar sozinho quando a internet voltar.' : '✅ Flash Report salvo!');
   showSyncStatus(!ok ? 'Falha ao salvar' : offline ? 'Salvo neste aparelho — aguardando conexão' : 'Flash Report salvo!', !ok ? 'err' : offline ? 'offline' : 'ok', !ok ? 5000 : offline ? 6000 : 3000);
   if (ok) {
+    if (!editandoId) flashRascunhoApagar(d.frenteId);
     window._flashMostrarForm = false; window._flashRegistroAtualId = null; flashNovoForm();
     if (offline) {
       // Salvo só na fila local — recarregar do OneDrive agora NÃO traria esse
@@ -65871,7 +66224,7 @@ function pageChecklistFlash() {
           📄 Importar de PDF
           <input type="file" accept="application/pdf" style="display:none" onchange="flashImportarDePdf(event)">
         </label>
-        ${(window._flashHistorico || []).some(r => (r.fotos || []).some(f => f && f.dataUrl)) ? `
+        ${(window._flashHistorico || []).some(r => (r.fotos || []).some(f => f && f.dataUrl) || Object.values(r.FotosCumprimentoItens || {}).some(a => (a || []).some(f => f && f.dataUrl)) || (r.OutrasVerificacoes || []).some(o => (o && o.fotosCumprimento || []).some(f => f && f.dataUrl))) ? `
         <button class="btn-secondary" style="font-size:.75rem" onclick="flashMigrarFotosAntigasParaOneDrive()" title="Move as fotos que ainda estão embutidas nos registros antigos para arquivos separados no OneDrive, reduzindo bastante o tamanho do arquivo principal">🧹 Migrar fotos antigas</button>` : ''}
         <button class="btn-primary" onclick="flashAbrirNovo()">➕ Novo Flash Report</button>
       </div>
@@ -65894,7 +66247,7 @@ function pageChecklistFlash() {
 
   <div class="card" style="margin-bottom:16px">
     <div class="card-title">${editando ? '✏️ Editar Flash Report' : '➕ Novo Flash Report'}</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:10px">
       <div class="form-group" style="margin:0"><label>Frente / Circuito</label>
         <select onchange="flashCampo('frenteId', this.value); flashAutoPreencherEmpresa(); navigate('checklist_flash')">
           ${FLASH_FRENTES.map(f => `<option value="${f.id}" ${d.frenteId === f.id ? 'selected' : ''}>${f.nome}${f.empreiteira ? ' — ' + f.empreiteira : ''}</option>`).join('')}
@@ -65903,9 +66256,9 @@ function pageChecklistFlash() {
       <div class="form-group" style="margin:0"><label>Empresa Executora</label>
         <input value="${(d.empresaExecutora || '').replace(/"/g, '&quot;')}" oninput="flashCampoEmpresa(this.value)" placeholder="Nome da empresa responsável pela frente">
       </div>
-      <div class="form-group" style="margin:0"><label>Data</label><input type="date" value="${d.data || ''}" onchange="flashCampo('data', this.value)"></div>
+      <div class="form-group" style="margin:0"><label>Data e hora da vistoria</label><div style="display:flex;gap:6px"><input type="date" value="${d.data || ''}" max="${new Date().toISOString().slice(0, 10)}" min="2025-01-01" onchange="flashCampo('data', this.value)" style="flex:2"><input type="time" value="${d.horaVistoria || ''}" onchange="flashCampo('horaVistoria', this.value)" style="flex:1"></div></div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:10px">
       <div class="form-group" style="margin:0"><label>Gestor do Contrato</label>
         <input list="flash_rt_dl" value="${(d.rt || '').replace(/"/g, '&quot;')}" oninput="flashCampo('rt', this.value)" placeholder="Nome do gestor">
         <datalist id="flash_rt_dl">${FLASH_RTS.map(r => `<option value="${r}">`).join('')}</datalist>
@@ -65929,6 +66282,7 @@ function pageChecklistFlash() {
     </div>
     <div style="font-size:.62rem;color:var(--text-muted);margin-bottom:6px">Legenda: C = Conforme · NC = Não Conforme · NA = Não Aplicável (não conta na pontuação).</div>
 
+    ${flashHtmlPendenciasAnteriores(d)}
     ${flashHtmlAtividadesV2(d)}
     ${flashHtmlVerificacoesTabela(d)}
     ` : `
@@ -65965,11 +66319,11 @@ function pageChecklistFlash() {
     </div>
 
     <div class="form-group" style="margin-bottom:10px"><label>📝 Descrição / Ação adotada</label><textarea rows="3" oninput="flashCampo('atividades', this.value)">${d.atividades || ''}</textarea></div>
-    <div class="form-group" style="margin-bottom:10px"><label>Previsão para amanhã</label><textarea rows="2" oninput="flashCampo('amanha', this.value)">${d.amanha || ''}</textarea></div>
+    <div class="form-group" style="margin-bottom:10px"><label>Previsão para amanhã <span style="font-weight:400;color:var(--text-muted)">(opcional)</span></label><input value="${(d.amanha || '').replace(/"/g, '&quot;')}" oninput="flashCampo('amanha', this.value)" placeholder="Ex.: concretagem das bases 12 a 15"></div>
     <div class="form-group" style="margin-bottom:14px"><label>Observações gerais</label><textarea rows="2" oninput="flashCampo('obs', this.value)">${d.obs || ''}</textarea></div>
 
     <div style="margin-bottom:14px">
-      <label style="font-size:.78rem;font-weight:700;display:block;margin-bottom:6px">📷 Registros fotográficos</label>
+      <label style="font-size:.78rem;font-weight:700;display:block;margin-bottom:6px">📷 Registros fotográficos gerais <span style="font-weight:600;color:${(d.fotos || []).length > FLASH_LIMITE_FOTOS_GERAIS ? 'var(--red)' : 'var(--text-muted)'}">(${(d.fotos || []).length}/${FLASH_LIMITE_FOTOS_GERAIS} sugeridas — foto de NC vai no próprio item)</span></label>
       <label class="btn-secondary" style="padding:6px 12px;font-size:.75rem;cursor:pointer;display:inline-block">📷 Adicionar Fotos (pode escolher várias)
         <input type="file" accept="image/*" multiple style="display:none" onchange="flashCarregarFotosMultiplas(event)">
       </label>
@@ -65991,6 +66345,8 @@ function pageChecklistFlash() {
       </div>
     </div>
 
+    ${flashHtmlResumoDia(d)}
+    ${flashHtmlStatusRascunho()}
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <button class="btn-primary" onclick="flashSalvar()">💾 ${editando ? 'Salvar Alterações' : 'Salvar e Sincronizar com OneDrive'}</button>
       <button class="btn-primary" style="background:var(--brand-brown,#3F261F);color:#fff" onclick="flashExportarPDF()">🖨️ Exportar PDF</button>
@@ -66211,8 +66567,8 @@ async function _flashGerarDoc(d, numOverride) {
       doc.setFont('helvetica','bold'); doc.setFontSize(8); doc.setTextColor(cor[0],cor[1],cor[2]);
       doc.text(marcada ? '[X]' : '[ ]', x, rowY);
       doc.setFont('helvetica','normal'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-      const lines = doc.splitTextToSize(it.label, colW - 0.55);
-      lines.forEach((ln, li) => doc.text(ln, x + 0.38, rowY + li*0.3));
+      const lines = doc.splitTextToSize(it.label, colW - 0.65);
+      lines.forEach((ln, li) => doc.text(ln, x + 0.5, rowY + li*0.3));
       rowMaxLines = Math.max(rowMaxLines, lines.length);
     });
     y = rowY + rowMaxLines * 0.34 + 0.14;
@@ -66230,7 +66586,7 @@ async function _flashGerarDoc(d, numOverride) {
     // colCrit/colPeso alargadas em 14/08/2026 — nos valores antigos (0.55/0.5cm)
     // os cabeçalhos "CRIT." e "PESO" (fonte 7 bold) ficavam largos demais pra
     // coluna, colidindo um no outro ("CRITPESO" ilegível no PDF exportado).
-    const colConf = 0.65, colCrit = 0.85, colPeso = 0.65;
+    const colConf = 0.85, colCrit = 0.85, colPeso = 0.65;
     const colDesc = CW - colConf - colCrit - colPeso;
     const xConf = ML, xDesc = ML + colConf, xCrit = xDesc + colDesc, xPeso = xCrit + colCrit;
     function desenhaCabecalho() {
@@ -66265,7 +66621,9 @@ async function _flashGerarDoc(d, numOverride) {
       const descLines = doc.splitTextToSize(labelComBloqueante, colDesc - 0.15);
       const critAbrev = FLASH_CRIT_ABREV[l.criticidade] || '-';
       const peso = flashPesoItem(l.criticidade);
-      const obsLines = (l.resposta === 'NC' && l.obs) ? doc.splitTextToSize('Obs: ' + l.obs, colDesc - 0.35) : [];
+      const _locPdf = l.resposta === 'NC' ? String(((d && d.localItens) || {})[l.id] || '').trim() : '';
+      const _obsPdfTxt = (_locPdf ? 'Local: ' + _locPdf + (l.obs ? ' | ' : '') : '') + (l.obs ? 'Obs: ' + l.obs : '');
+      const obsLines = (l.resposta === 'NC' && _obsPdfTxt) ? doc.splitTextToSize(_obsPdfTxt, colDesc - 0.35) : [];
       const severidadeLines = (l.resposta === 'NC' && l.severidade) ? doc.splitTextToSize('Severidade: ' + l.severidade, colDesc - 0.35) : [];
       const classeLines = (l.resposta === 'NC' && l.classeResiduo) ? doc.splitTextToSize('Classe do resíduo: ' + l.classeResiduo, colDesc - 0.35) : [];
       const nReinc = (l.resposta === 'NC' && flashFRNovo(frenteId)) ? flashContarReincidencia(frenteId, frenteServico, l.id, window._flashRegistroAtualId) : 0;
@@ -66321,7 +66679,7 @@ async function _flashGerarDoc(d, numOverride) {
   // uma mini-tabela por seção. Antes disso usava checklistGridV2, que saía como
   // lista de texto solta em vez de tabela — trocado aqui em 14/08/2026.
   function checklistTabelaSupressaoPdf(catalogo, respostas, obsItens, prazoItens, dataCumprimentoItens, statusCumprimentoItens, severidadeItens, frenteId, frenteServico) {
-    const colConf = 0.65, colCrit = 0.85, colPeso = 0.65;
+    const colConf = 0.85, colCrit = 0.85, colPeso = 0.65;
     const colDesc = CW - colConf - colCrit - colPeso;
     const xConf = ML, xDesc = ML + colConf, xCrit = xDesc + colDesc, xPeso = xCrit + colCrit;
     function desenhaCabecalho() {
@@ -66452,8 +66810,22 @@ async function _flashGerarDoc(d, numOverride) {
 
   if (d.obs) { sectionTitle('OBSERVACOES / NAO CONFORMIDADES'); textBlock(d.obs); }
   if (d.amanha) { sectionTitle('PREVISAO PARA AMANHA'); textBlock(d.amanha); }
+  const _resumoPdf = d.resumoDia || flashTextoResumoDia(d);
+  if (_resumoPdf) {
+    doc.setFont('helvetica','normal'); doc.setFontSize(9);
+    const _hRes = 0.95 + doc.splitTextToSize(_resumoPdf, CW - 0.6).length * 0.45 + 0.25;
+    if (y + _hRes > pageH - 2.0) y = _pdfNovaPagina(doc, pageW, pageH, titulo, subtitulo);
+    sectionTitle('RESUMO DO DIA'); textBlock(_resumoPdf);
+  }
 
-  const fotos = (d.fotos || []).filter(f => f.dataUrl);
+  // Fotos das NCs (antes) entram primeiro na galeria, com legenda do item.
+  const _listaVerifPdf = flashListaVerificacoes(d.frenteId, d.respostasVerificacoes || {});
+  const _fotosNCPdf = [];
+  Object.keys(d.fotosNCItens || {}).forEach(k => {
+    const it = _listaVerifPdf.find(i => i.id === k);
+    (d.fotosNCItens[k] || []).forEach(f => { if (f && f.dataUrl) _fotosNCPdf.push({ ...f, desc: 'NC — ' + (it ? it.label : k) + ((d.localItens || {})[k] ? ' (' + d.localItens[k] + ')' : '') + (f.desc ? ': ' + f.desc : '') }); });
+  });
+  const fotos = _fotosNCPdf.concat((d.fotos || []).filter(f => f.dataUrl));
   if (fotos.length) {
     y = _pdfNovaPagina(doc, pageW, pageH, titulo, subtitulo);
     sectionTitle('REGISTROS FOTOGRAFICOS');
@@ -66538,12 +66910,14 @@ async function flashExportarRegistro(id) {
   const num = String(posicao + 1).padStart(3, '0');
   showSyncStatus('Carregando fotos...');
   const fotosHidratadas = await flashHidratarFotos(f.fotos || []);
+  const _fotosNCL = await flashHidratarMapaFotos(f.FotosNCItens || {});
   const dLocal = {
+    fotosNCItens: _fotosNCL, resumoDia: f.ResumoDia || '', horaVistoria: f.HoraVistoria || '', localItens: f.LocalItens || {},
     modelo: f.Modelo === 'v2' ? 'v2' : 'v1',
     frenteId: f.FrenteId, data: f.Data, rt: f.ResponsavelTecnico, clima: f.Clima, trecho: f.Trecho, equipe: f.Equipe, fiscal: f.Fiscal,
     ckAtividades: f.ckAtividades || {}, ckVerificacoes: f.ckVerificacoes || {}, ckOcorrencias: f.ckOcorrencias || {},
     respostasAtividades: f.RespostasAtividades || {}, respostasVerificacoes: f.RespostasVerificacoes || {},
-    temSupressao: !!f.TemSupressao, respostasSupressao: f.RespostasSupressao || {}, obsItens: f.ObsItens || {},
+    temSupressao: !!f.TemSupressao, respostasSupressao: f.RespostasSupressao || {}, obsItens: _flashObsSemLocal(f.ObsItens, f.LocalItens),
     outrasVerificacoes: f.OutrasVerificacoes || [],
     outraativ: f.OutraAtividade, outraocorr: f.OutraOcorrencia, atividades: f.Atividades, amanha: f.PrevisaoAmanha, obs: f.Observacoes, fotos: fotosHidratadas || [],
     orientacaoVerbal: !!f.OrientacaoVerbal, orientacaoPara: f.OrientacaoPara || '', orientacaoPrazo: f.OrientacaoPrazo || '',
@@ -66569,6 +66943,7 @@ async function flashGerarDocResumoAtendimento(f, num) {
   await _garantirJsPDF();
   const frente = FLASH_FRENTES.find(fr => fr.id === f.FrenteId);
   const itens = flashListarItensNCAtendidos(f);
+  for (const it of itens) { if (Array.isArray(it.fotos) && it.fotos.length) it.fotos = await flashHidratarFotos(it.fotos); }
   const dt = f.Data ? new Date(f.Data + 'T12:00').toLocaleDateString('pt-BR') : '--';
   const doc = new window.jspdf.jsPDF({ unit: 'cm', format: 'a4' });
   const pageW = 21.0, pageH = 29.7;
@@ -66968,7 +67343,21 @@ async function ncHidratarFotosReferenciadas(fotos) {
 async function ncIncluirFotosFR(frId) {
   if (!frId) return;
   const fr = (window._flashHistorico || []).find(r => r.Id === Number(frId) || r.Id === frId);
-  if (!fr || !fr.fotos || !fr.fotos.length) return;
+  if (!fr) return;
+  // Fotos das NCs do FR (antes) entram primeiro, já com a legenda do item.
+  if (fr.FotosNCItens && Object.keys(fr.FotosNCItens).length) {
+    const mapa = await flashHidratarMapaFotos(fr.FotosNCItens);
+    const lista = flashListaVerificacoes(fr.FrenteId, fr.RespostasVerificacoes || {});
+    if (!Array.isArray(window._ncData.fotos)) window._ncData.fotos = [];
+    Object.keys(mapa).forEach(k => (mapa[k] || []).forEach((f, i) => {
+      if (!f.dataUrl) return;
+      const chave = fr.Id + ':' + k + ':' + i;
+      if (window._ncData.fotos.some(s => s._refNC === chave)) return;
+      const it = lista.find(x => x.id === k);
+      window._ncData.fotos.push({ _refNC: chave, dataUrl: f.dataUrl, horizontal: !!f.horizontal, desc: (it ? it.label : k) + (f.desc ? ' — ' + f.desc : '') });
+    }));
+  }
+  if (!fr.fotos || !fr.fotos.length) return;
   // Hidrata as fotos do FR (algumas podem estar só como referência OneDrive,
   // sem dataUrl) direto no array compartilhado de window._flashHistorico —
   // assim ncFotoSrc, que resolve o src na hora da renderização, já enxerga
@@ -73949,13 +74338,46 @@ async function uploadComprovanteComNomeOriginal(file, pastaBase, nomeDesejado) {
 /* -- Garante que a biblioteca jsPDF esteja carregada (lazy-load via CDN,
    mesmo padrão usado para o SheetJS/XLSX neste app). -- */
 async function _garantirJsPDF() {
-  if (window.jspdf && window.jspdf.jsPDF) return;
+  if (window.jspdf && window.jspdf.jsPDF) { _pdfInstalarFiltroEmoji(); return; }
   await new Promise((resolve, reject) => {
     const s = document.createElement('script');
     s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
     s.onload = resolve; s.onerror = reject;
     document.head.appendChild(s);
   });
+  _pdfInstalarFiltroEmoji();
+}
+
+/* -- PDF sem emoji (pedido do Tiago 28/12/2026): a fonte padrão do jsPDF não
+   tem emoji e um único 📍/✅/⚠️ corrompe a linha inteira (letras espaçadas).
+   Todo texto que entra em QUALQUER PDF do app passa por este filtro, que tira
+   os emojis — vale para todos os relatórios, sem depender de cada campo. -- */
+const _PDF_RE_EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2300}-\u{23FF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}\u{E0020}-\u{E007F}\u{1F1E6}-\u{1F1FF}]/gu;
+function _pdfLimparTexto(t) {
+  if (Array.isArray(t)) return t.map(_pdfLimparTexto);
+  if (typeof t !== 'string') return t;
+  if (!_PDF_RE_EMOJI.test(t)) { _PDF_RE_EMOJI.lastIndex = 0; return t; }
+  _PDF_RE_EMOJI.lastIndex = 0;
+  return t.replace(_PDF_RE_EMOJI, '').replace(/[ \t]{2,}/g, ' ').replace(/^ +/gm, '');
+}
+function _pdfInstalarFiltroEmoji() {
+  const J = window.jspdf;
+  if (!J || !J.jsPDF || J.jsPDF._semEmoji) return;
+  const Orig = J.jsPDF;
+  const Filtrado = function (...args) {
+    const doc = new Orig(...args);
+    ['text', 'splitTextToSize', 'getTextWidth', 'textWithLink'].forEach(m => {
+      if (typeof doc[m] !== 'function') return;
+      const f = doc[m].bind(doc);
+      doc[m] = function (txt, ...resto) { return f(_pdfLimparTexto(txt), ...resto); };
+    });
+    return doc;
+  };
+  Object.setPrototypeOf(Filtrado, Orig);
+  Filtrado.prototype = Orig.prototype;
+  Filtrado.API = Orig.API;
+  Filtrado._semEmoji = true;
+  J.jsPDF = Filtrado;
 }
 
 /* -- Garante que a biblioteca docx.js (geração de .docx no navegador) esteja
@@ -74980,9 +75402,12 @@ async function flashMigrarFotosAntigasParaOneDrive() {
   showSyncStatus('Verificando Flash Reports...');
   const { lista, sucesso } = await dbLerComEtag('FlashReportsEnergisa');
   if (!sucesso) { showToast('❌ Não consegui ler o histórico agora — tente de novo em instantes.'); showSyncStatus('', '', 1); return; }
-  const pendentes = lista.filter(r => (r.fotos || []).some(f => f && f.dataUrl));
+  const _temInline = arr => (arr || []).some(f => f && f.dataUrl);
+  const _mapaInline = m => Object.values(m || {}).some(_temInline);
+  const pendentes = lista.filter(r => _temInline(r.fotos) || _mapaInline(r.FotosCumprimentoItens) || _mapaInline(r.FotosNCItens) || (r.OutrasVerificacoes || []).some(o => _temInline(o && o.fotosCumprimento)));
   if (!pendentes.length) { showToast('✅ Nenhum Flash Report com fotos embutidas — já está tudo externalizado.'); showSyncStatus('', '', 1); navigate('checklist_flash'); return; }
-  const totalFotos = pendentes.reduce((s, r) => s + (r.fotos || []).filter(f => f && f.dataUrl).length, 0);
+  const _cont = arr => (arr || []).filter(f => f && f.dataUrl).length;
+  const totalFotos = pendentes.reduce((s, r) => s + _cont(r.fotos) + Object.values(r.FotosCumprimentoItens || {}).reduce((a, x) => a + _cont(x), 0) + Object.values(r.FotosNCItens || {}).reduce((a, x) => a + _cont(x), 0) + (r.OutrasVerificacoes || []).reduce((a, o) => a + _cont(o && o.fotosCumprimento), 0), 0);
   if (!confirm('Migrar fotos de ' + pendentes.length + ' Flash Report(s) (' + totalFotos + ' fotos) para arquivos separados no OneDrive?\n\nIsso reduz bastante o tamanho do arquivo principal. Pode levar alguns minutos — não feche esta aba enquanto estiver rodando.')) return;
 
   const migradas = {}; // Id do registro -> novo array de fotos (já enviadas ao OneDrive)
@@ -74990,7 +75415,12 @@ async function flashMigrarFotosAntigasParaOneDrive() {
     const r = pendentes[i];
     showSyncStatus('Enviando fotos... (' + (i + 1) + '/' + pendentes.length + ')');
     try {
-      migradas[r.Id] = await flashPrepararFotosParaSalvar(r.fotos || [], r.Data);
+      migradas[r.Id] = {
+        fotos: await flashPrepararFotosParaSalvar(r.fotos || [], r.Data),
+        FotosCumprimentoItens: await flashPrepararMapaFotos(r.FotosCumprimentoItens || {}, r.Data),
+        FotosNCItens: await flashPrepararMapaFotos(r.FotosNCItens || {}, r.Data),
+        OutrasVerificacoes: await flashPrepararOutrasParaSalvar(r.OutrasVerificacoes || [], r.Data),
+      };
     } catch (e) {
       console.warn('[Flash Report] Falha ao migrar fotos do registro', r.Id, e);
     }
@@ -74998,7 +75428,7 @@ async function flashMigrarFotosAntigasParaOneDrive() {
 
   showSyncStatus('Salvando histórico atualizado...');
   const { ok, lista: listaFinal } = await _dbGravarComRetry('FlashReportsEnergisa', listaFresca =>
-    listaFresca.map(r => migradas[r.Id] ? { ...r, fotos: migradas[r.Id] } : r)
+    listaFresca.map(r => migradas[r.Id] ? { ...r, ...migradas[r.Id] } : r)
   );
 
   if (ok) {
