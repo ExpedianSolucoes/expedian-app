@@ -47533,25 +47533,167 @@ const FISCALIZACAO_ERO_CATALOGO = [
   { rota: 'checklist_obras', icon: '📋', titulo: 'Relatório Mensal de Obras', subtitulo: 'Entrega e aprovação do relatório mensal da empreiteira — prazo dia 10 (dia 5 até set/2026), com/sem ressalvas' },
   { rota: 'checklist_historico_obra', icon: '🕓', titulo: 'Histórico das Obras', subtitulo: 'Linha do tempo de acontecimentos e ações por circuito elétrico — kickoff, decisões, combinados...' },
   { rota: 'checklist_vao_a_vao', icon: '📐', titulo: 'Comissionamento Ambiental Vão a Vão', subtitulo: 'Vistoria ambiental detalhada por estrutura/vão (acesso, resíduos, erosão, supressão, corte seletivo), por circuito elétrico' },
-  { rota: 'fr_obras', icon: '🏗️', titulo: 'Fiscalização de Obras (SE/LD)', subtitulo: 'Checklist ambiental por empreendimento — o tipo cadastrado (Subestação ou Linha de Distribuição) já enquadra automaticamente no modelo certo' },
   { rota: 'checklist_ero', icon: '🌿', titulo: 'Monitoramento Ambiental ERO', subtitulo: 'Módulo existente de monitoramento ambiental periódico — mesma tela, mesmos dados, agora também acessível por aqui' },
 ];
 
-function pageFiscalizacaoEro() {
-  const catalogoVisivel = FISCALIZACAO_ERO_CATALOGO.filter(c => !c.restritoDiretoria || currentProfile === 'diretoria');
+/* -- SIF por empreendimento (pedido Tiago 28/12/2026): a tela inicial lista
+   as OBRAS. Obras novas em cima; as fiscalizadas em 2026 ficam em
+   "Histórico" (continuam abrindo normalmente — nada é bloqueado nem apagado).
+   Clicando na obra abre o menu com tudo que se faz nela: Flash Report,
+   Notificação, Vistoria técnica, Kit, Relatório mensal, Fornecedores,
+   Vão a vão, Fauna, Linha do tempo e Painel da obra. O antigo card
+   "Fiscalização de Obras (SE/LD)" saiu: a vistoria técnica abre pelo menu
+   da obra. -- */
+const SIF_OBRAS_HISTORICO = ['css1', 'css2', 'at2', 'engm1', 'engm2', 'engm3', 'enermais'];
+const SIF_OBRAS_FAUNA = ['ldatptbcac', 'ldatcjrcrb'];
+if (window._sifObraMenu === undefined) window._sifObraMenu = null;
+if (window._sifCarregou === undefined) window._sifCarregou = false;
+
+function _sifEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+function sifResumoObra(fr) {
+  const hoje = new Date().toISOString().slice(0, 10);
+  const frs = (window._flashHistorico || []).filter(f => f.FrenteId === fr.id);
+  const ultimo = frs.reduce((m, f) => (f.Data || '') > m ? f.Data : m, '');
+  let diasSemFR = null;
+  if (ultimo) diasSemFR = Math.round((new Date(hoje + 'T12:00') - new Date(ultimo + 'T12:00')) / 86400000);
+  let prazosVencidos = 0;
+  frs.forEach(f => {
+    const pz = f.PrazoItens || {}, st = f.StatusCumprimentoItens || {}, dc = f.DataCumprimentoItens || {};
+    Object.keys(pz).forEach(k => { if (pz[k] && pz[k] < hoje && !st[k] && !dc[k]) prazosVencidos++; });
+  });
+  const ncs = (window._ncHistorico || []).filter(n => n.FrenteId === fr.id);
+  const ncAbertas = ncs.filter(n => n.Status === 'Aberta').length;
+  return { totalFR: frs.length, ultimo, diasSemFR, prazosVencidos, ncAbertas, totalNC: ncs.length };
+}
+
+function sifCardObra(fr) {
+  const r = sifResumoObra(fr);
+  const tipoTxt = fr.tipo === 'linha' ? 'Linha' : 'Subestação / Canteiro';
+  const ult = r.ultimo ? new Date(r.ultimo + 'T12:00').toLocaleDateString('pt-BR') : '—';
+  const corDias = r.diasSemFR === null ? 'var(--text-muted)' : r.diasSemFR <= 2 ? 'var(--green-main)' : r.diasSemFR <= 7 ? '#d97706' : 'var(--red)';
   return `
+  <div class="card" style="cursor:pointer;margin:0" onclick="sifAbrirObra('${fr.id}')">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+      <div style="font-size:1.6rem">${fr.tipo === 'linha' ? '🛣️' : '🏗️'}</div>
+      <span class="status-pill ${fr.tipo === 'linha' ? 'green' : 'blue'}" style="font-size:.66rem">${tipoTxt}</span>
+    </div>
+    <div class="card-title" style="margin:6px 0 2px">${_sifEsc(fr.nome)}</div>
+    <div style="font-size:.74rem;color:var(--text-muted)">${_sifEsc(fr.empreiteira || 'Empreiteira não cadastrada')}${fr.sigla ? ' · ' + _sifEsc(fr.sigla) : ''}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:10px;font-size:.7rem;text-align:center">
+      <div style="background:var(--surface-2,#f5f5f0);border-radius:8px;padding:6px 4px"><div style="font-weight:800;font-size:.9rem;color:${corDias}">${r.diasSemFR === null ? '—' : r.diasSemFR + 'd'}</div>sem FR<br><span style="color:var(--text-muted)">últ. ${ult}</span></div>
+      <div style="background:var(--surface-2,#f5f5f0);border-radius:8px;padding:6px 4px"><div style="font-weight:800;font-size:.9rem;color:${r.ncAbertas ? 'var(--red)' : 'var(--green-main)'}">${r.ncAbertas}</div>NC aberta${r.ncAbertas === 1 ? '' : 's'}</div>
+      <div style="background:var(--surface-2,#f5f5f0);border-radius:8px;padding:6px 4px"><div style="font-weight:800;font-size:.9rem;color:${r.prazosVencidos ? '#d97706' : 'var(--green-main)'}">${r.prazosVencidos}</div>prazo${r.prazosVencidos === 1 ? '' : 's'} vencido${r.prazosVencidos === 1 ? '' : 's'}</div>
+    </div>
+    <div style="font-size:.7rem;color:var(--text-muted);margin-top:8px">${r.totalFR} Flash Report${r.totalFR === 1 ? '' : 's'} · ${r.totalNC} notificaç${r.totalNC === 1 ? 'ão' : 'ões'}</div>
+  </div>`;
+}
+
+function sifAbrirObra(id) { window._sifObraMenu = id; renderPage('checklist_fiscalizacao_ero'); }
+function sifFecharObra() { window._sifObraMenu = null; renderPage('checklist_fiscalizacao_ero'); }
+
+function sifAcao(acao, id) {
+  const fr = FLASH_FRENTES.find(f => f.id === id); if (!fr) return;
+  window._sifObraMenu = null;
+  switch (acao) {
+    case 'fr_novo': flashAbrirNovo(id); break;
+    case 'fr_lista': window._flashCircuitoFiltro = id; window._flashMostrarForm = false; navigate('checklist_flash'); break;
+    case 'nc_nova': ncAbrirNovo(id); break;
+    case 'nc_lista': window._ncCircuitoFiltro = id; window._ncMostrarForm = false; navigate('checklist_notif'); break;
+    case 'vistoria': vtAbrirObra(id); break;
+    case 'kit': window._mitData = { local: fr.nome }; window._mitRegistroAtualId = null; navigate('checklist_mitigacao'); break;
+    case 'rel_mensal': _obraCircuitoFiltro = id; window._obraFormAberto = false; navigate('checklist_obras'); break;
+    case 'fornecedores': _fornEnergisaCircuitoFiltro = id; navigate('checklist_fornecedores'); break;
+    case 'vao': window._vavFrenteId = id; window._vavData = null; window._vavCarregouFrente = false; navigate('checklist_vao_a_vao'); break;
+    case 'fauna': navigate('checklist_fauna'); break;
+    case 'linha_tempo': _histObraCircuitoFiltro = id; navigate('checklist_historico_obra'); break;
+    case 'painel': painelGeralAbrirDetalhe(id); break;
+  }
+}
+
+function sifHtmlMenuObra(id) {
+  const fr = FLASH_FRENTES.find(f => f.id === id); if (!fr) return '';
+  const r = sifResumoObra(fr);
+  const temVistoria = typeof obraCkBanco === 'function' && !!obraCkBanco(id);
+  const lic = (typeof OBRA_LICENCIAMENTO !== 'undefined' && OBRA_LICENCIAMENTO[id]) ? OBRA_LICENCIAMENTO[id].licencas || [] : [];
+  const btn = (acao, ic, tit, sub, primario) => `
+    <button onclick="sifAcao('${acao}','${id}')" style="text-align:left;padding:10px 12px;border-radius:10px;border:1.5px solid ${primario ? 'var(--brand-brown,#3F261F)' : 'var(--border)'};background:${primario ? 'var(--brand-brown,#3F261F)' : 'var(--surface)'};color:${primario ? '#fff' : 'var(--text)'};cursor:pointer;font-family:inherit;display:flex;gap:10px;align-items:center;width:100%">
+      <span style="font-size:1.3rem">${ic}</span><span><b style="font-size:.82rem">${tit}</b><br><span style="font-size:.7rem;opacity:.8">${sub}</span></span>
+    </button>`;
+  const grupo = (titulo, itens) => `<div style="margin-top:14px"><div style="font-size:.72rem;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted);margin-bottom:6px">${titulo}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px">${itens.join('')}</div></div>`;
+  return `
+  <div onclick="if(event.target===this)sifFecharObra()" style="position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2000;display:flex;align-items:flex-start;justify-content:center;padding:4vh 10px;overflow-y:auto">
+    <div class="card" style="width:100%;max-width:980px;margin:0">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+        <div>
+          <div style="font-size:.72rem;color:var(--text-muted)">${fr.tipo === 'linha' ? '🛣️ Linha' : '🏗️ Subestação / Canteiro'}${fr.sigco ? ' · Sigco ' + _sifEsc(fr.sigco) : ''}${fr.regObra ? ' · Reg. obra ' + _sifEsc(fr.regObra) : ''}</div>
+          <h2 style="margin:2px 0 2px;font-size:1.15rem">${_sifEsc(fr.nome)}</h2>
+          <div style="font-size:.78rem;color:var(--text-muted)">${_sifEsc(fr.empreiteira || 'Empreiteira não cadastrada')}</div>
+        </div>
+        <button class="btn-secondary" onclick="sifFecharObra()">✕ Fechar</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:.74rem">
+        <span class="status-pill ${r.diasSemFR === null || r.diasSemFR > 7 ? 'red' : r.diasSemFR > 2 ? 'amber' : 'green'}">${r.diasSemFR === null ? 'Nenhum Flash Report ainda' : 'Último FR há ' + r.diasSemFR + ' dia(s)'}</span>
+        <span class="status-pill ${r.ncAbertas ? 'red' : 'green'}">${r.ncAbertas} NC aberta(s)</span>
+        <span class="status-pill ${r.prazosVencidos ? 'amber' : 'green'}">${r.prazosVencidos} prazo(s) vencido(s) no FR</span>
+        ${lic.map(l => `<span class="status-pill blue">${_sifEsc(l.tipo)} ${_sifEsc(l.numero)}${l.validade ? ' · vence ' + new Date(l.validade + 'T12:00').toLocaleDateString('pt-BR') : ''}</span>`).join('')}
+      </div>
+      ${grupo('Dia a dia', [
+        btn('fr_novo', '🚧', 'Novo Flash Report', 'Relatório diário de campo', true),
+        btn('nc_nova', '⚠️', 'Nova Notificação de NC', 'Não conformidade ambiental'),
+        btn('fr_lista', '🗂️', 'Flash Reports da obra', 'Histórico, PDF, baixa de prazos'),
+        btn('nc_lista', '📑', 'Notificações da obra', 'Abertas, respondidas e fechadas'),
+      ])}
+      ${grupo('Periódico', [
+        temVistoria ? btn('vistoria', '🔎', 'Vistoria técnica', 'Mobilização, fase, mensal, energização, encerramento — IDA da obra') : '',
+        btn('kit', '🧯', 'Kit de Mitigação', 'Checklist do kit de contenção'),
+        btn('rel_mensal', '📋', 'Relatório mensal da empreiteira', 'Entrega até dia 10, com/sem ressalvas'),
+        btn('fornecedores', '🧾', 'Fornecedores', 'Documentação legal dos fornecedores'),
+        fr.tipo === 'linha' ? btn('vao', '📐', 'Vão a vão', 'Comissionamento por estrutura/vão') : '',
+        SIF_OBRAS_FAUNA.includes(id) ? btn('fauna', '🦎', 'Fauna', 'Afugentamento/resgate (CLM 109803)') : '',
+      ].filter(Boolean))}
+      ${grupo('Registro e acompanhamento', [
+        btn('painel', '📊', 'Painel da obra', 'Tudo da obra numa tela: FR, NC, kit, relatórios'),
+        btn('linha_tempo', '🕓', 'Linha do tempo', 'Kickoff, decisões, combinados'),
+      ])}
+    </div>
+  </div>`;
+}
+
+function pageFiscalizacaoEro() {
+  if (!window._sifCarregou) {
+    window._sifCarregou = true;
+    Promise.all([
+      window._flashHistorico === null || window._flashHistorico === undefined ? flashCarregarHistorico(false, true) : null,
+      window._ncHistorico === null || window._ncHistorico === undefined ? ncCarregarHistorico(false, true) : null,
+    ].map(p => Promise.resolve(p).catch(() => null))).then(() => { if (document.getElementById('sif-root') && currentPage === 'checklist_fiscalizacao_ero') renderPage('checklist_fiscalizacao_ero'); });
+  }
+  const novas = FLASH_FRENTES.filter(f => !SIF_OBRAS_HISTORICO.includes(f.id));
+  const antigas = FLASH_FRENTES.filter(f => SIF_OBRAS_HISTORICO.includes(f.id));
+  const grid = lista => `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px">${lista.map(sifCardObra).join('')}</div>`;
+  const ferramenta = (rota, ic, tit) => `<button class="btn-secondary" style="font-size:.78rem" onclick="navigate('${rota}')">${ic} ${tit}</button>`;
+  return `
+  <div id="sif-root"></div>
   <div class="page-header">
     <h1>SIF — Sistema Integrado de Fiscalização</h1>
-    <p>Contrato 2025022101 — Gestão Ambiental de Obras · Energisa Rondônia</p>
+    <p>Contrato 2025022101 — Gestão Ambiental de Obras · Energisa Rondônia · clique na obra para ver tudo o que pode ser feito nela</p>
   </div>
-  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px">
-    ${catalogoVisivel.map(c => `
-    <div class="card" style="cursor:pointer" onclick="navigate('${c.rota}')">
-      <div style="font-size:1.8rem;margin-bottom:8px">${c.icon}</div>
-      <div class="card-title" style="margin-bottom:6px">${c.titulo}</div>
-      <div style="font-size:.78rem;color:var(--text-muted)">${c.subtitulo}</div>
-    </div>`).join('')}
-  </div>`;
+  <div class="card" style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <span style="font-size:.74rem;font-weight:700;color:var(--text-muted);margin-right:4px">Visão geral:</span>
+    ${ferramenta('painel_geral_ero', '📊', 'Painel Geral')}
+    <button class="btn-secondary" style="font-size:.78rem" onclick="window._flashCircuitoFiltro=null;window._flashMostrarForm=false;navigate('checklist_flash')">🚧 Todos os Flash Reports</button>
+    <button class="btn-secondary" style="font-size:.78rem" onclick="window._ncCircuitoFiltro=null;window._ncMostrarForm=false;navigate('checklist_notif')">⚠️ Todas as Notificações</button>
+    ${ferramenta('checklist_ero', '🌿', 'Monitoramento Ambiental ERO')}
+  </div>
+  <div style="font-size:.95rem;font-weight:800;margin:4px 0 10px">🏗️ Obras em fiscalização (${novas.length})</div>
+  ${grid(novas)}
+  <details style="margin-top:22px">
+    <summary style="cursor:pointer;font-size:.95rem;font-weight:800;margin-bottom:10px">📁 Histórico — obras fiscalizadas em 2026 (${antigas.length})</summary>
+    <div style="font-size:.74rem;color:var(--text-muted);margin:0 0 10px">Continuam abrindo normalmente — dá pra lançar FR, notificação ou dar baixa em prazos se precisar.</div>
+    ${grid(antigas)}
+  </details>
+  ${window._sifObraMenu ? sifHtmlMenuObra(window._sifObraMenu) : ''}`;
 }
 
 /* ================================================================
@@ -62472,7 +62614,7 @@ async function vtExportarPDF(id) {
 function pageFrVistoria() {
   if (window._vtLista === null) vtCarregar().then(() => { if (document.getElementById('vt-root')) renderPage('fr_vistoria'); });
   const frenteId = window._vtFrente || (window._vtData && window._vtData.frenteId);
-  if (!frenteId || !obraCkBanco(frenteId)) { setTimeout(() => navigate('fr_obras'), 0); return '<div id="vt-root"></div>'; }
+  if (!frenteId || !obraCkBanco(frenteId)) { setTimeout(() => navigate('checklist_fiscalizacao_ero'), 0); return '<div id="vt-root"></div>'; }
   const nome = _vtFrenteNome(frenteId);
   const d = window._vtData;
   if (!d) {
@@ -62480,7 +62622,7 @@ function pageFrVistoria() {
     const cls = { EXCELENTE: 'green', BOM: 'green', REGULAR: 'amber', INSATISFATORIO: 'red', CRITICO: 'red' };
     return `
     <div id="vt-root"></div>
-    <button class="btn-secondary" style="margin-bottom:10px" onclick="navigate('fr_obras')">← Fiscalização de Obras</button>
+    <button class="btn-secondary" style="margin-bottom:10px" onclick="navigate('checklist_fiscalizacao_ero')">← SIF</button>
     <div class="page-header" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
       <div><h1>🔎 Vistoria técnica — ${_vtEsc(nome)}</h1>
       <p>Vistoria de conformidade com os requisitos da obra (licença, condicionantes, PCA), feita na mobilização, a cada mudança de fase, mensalmente, antes da energização e no encerramento. O acompanhamento diário continua no Flash Report.</p></div>
@@ -62781,7 +62923,7 @@ function pageFrSubestacoes() {
   }).join('');
 
   return `
-    <button class="btn-secondary" style="margin-bottom:10px" onclick="navigate('fr_obras')">← Fiscalização de Obras</button>
+    <button class="btn-secondary" style="margin-bottom:10px" onclick="navigate('checklist_fiscalizacao_ero')">← SIF</button>
     <div class="page-header">
       <h1>🏗️ FR — Fiscalização Ambiental de Subestações</h1>
       <p>Módulo novo (Fase 1 — fundação de dados), em paralelo ao Flash Report já existente. Escopo inicial: SED Nova Mamoré II. Clique num módulo pra expandir os requisitos.</p>
@@ -62867,7 +63009,7 @@ function pageFrLd() {
     </div>`;
 
   return `
-    <button class="btn-secondary" style="margin-bottom:10px" onclick="navigate('fr_obras')">← Fiscalização de Obras</button>
+    <button class="btn-secondary" style="margin-bottom:10px" onclick="navigate('checklist_fiscalizacao_ero')">← SIF</button>
     <div class="page-header">
       <h1>🛣️ FR-LD — Fiscalização Ambiental de Linhas de Distribuição</h1>
       <p>Módulo novo (Fase 1 — fundação de dados), em paralelo ao FR-SE e ao Flash Report já existentes. Piloto: LDAT 138 kV Pimenta Bueno/Cacoal e LDAT 69 kV Cerejeiras/Corumbiara. Clique num módulo pra expandir os requisitos.</p>
@@ -63509,8 +63651,26 @@ const FLASH_VERIFICACOES_V1 = [
   { id: 'cxdecantacao', label: 'Caixa de decantação operacional', criticidade: 'Média' }, { id: 'fossaoperac', label: 'Sanitários / fossa operacionais', criticidade: 'Média' },
   { id: 'sinalizamb', label: 'Sinalização ambiental adequada', criticidade: 'Baixa' }, { id: 'ddsregistrado', label: 'DDS Ambiental registrado', criticidade: 'Baixa' },
 ];
+// Ids "próprios" do checklist de novembro (usados p/ reconhecer registros salvos).
 const _FLASH_IDS_VERIF_V1 = new Set(FLASH_VERIFICACOES_V1.map(i => i.id));
+// 28/12/2026 (recomendação de fiscalização): em LINHA, 2 riscos diários que o
+// checklist de novembro não cobre — aparecem só em obras tipo 'linha'
+// (flashVerificacoesAplicaveis filtra por tipoObra). Mesmos ids do checklist
+// novo, então registros antigos continuam compatíveis.
+FLASH_VERIFICACOES_V1.push(
+  { id: 'aceirospreventivos', label: 'Aceiros/faixas de segurança contra incêndio mantidos no trecho aberto (período seco)', criticidade: 'Alta', tipoObra: ['linha'] },
+  { id: 'travessiacursodagua', label: "Travessia de curso d'água executada sem assoreamento ou dano às margens", criticidade: 'Alta', tipoObra: ['linha'] }
+);
 const _FLASH_IDS_VERIF_V2 = new Set(FLASH_VERIFICACOES.map(i => i.id));
+// Pedido Tiago 28/12/2026: o Flash Report diário volta a ser IGUAL ao do fim
+// de novembro em TODAS as obras, inclusive nas novas (Nova Mamoré II, LDAT
+// Pimenta Bueno/Cacoal, LDAT Cerejeiras/Corumbiara): 13 verificações, sem
+// Frente de Serviço, Severidade, Classe de resíduo nem alerta de reincidência.
+// A conformidade com licença/condicionantes/PCA (FR-SE/FR-LD + IDA da obra)
+// fica só na Vistoria Técnica periódica (obraCkBanco continua usando
+// flashNovaMetodologia). Registros já salvos com o checklist novo continuam
+// abrindo como foram feitos (flashListaVerificacoes decide pelas respostas).
+function flashFRNovo(frenteId) { return false; }
 function flashNovaMetodologia(frenteId) {
   const f = FLASH_FRENTES.find(x => x.id === frenteId);
   return !!(f && f.versaoFiscalizacao === 'V2');
@@ -63521,9 +63681,10 @@ function flashListaVerificacoes(frenteId, respostasVerif) {
   const ks = Object.keys(respostasVerif || {});
   const temV1 = ks.some(k => _FLASH_IDS_VERIF_V1.has(k)), temV2 = ks.some(k => _FLASH_IDS_VERIF_V2.has(k));
   if (temV2 && !temV1) return FLASH_VERIFICACOES;
-  if (temV1 && !temV2) return FLASH_VERIFICACOES_V1;
+  const v1DaObra = () => { const t = flashTipoFrente(frenteId); return FLASH_VERIFICACOES_V1.filter(it => !it.tipoObra || (t && it.tipoObra.includes(t))); };
+  if (temV1 && !temV2) return v1DaObra();
   // Registro novo (ainda sem respostas): decide pela obra.
-  return flashNovaMetodologia(frenteId) ? FLASH_VERIFICACOES : FLASH_VERIFICACOES_V1;
+  return flashFRNovo(frenteId) ? FLASH_VERIFICACOES : v1DaObra();
 }
 // Tipo real da obra ('canteiro'/'linha'), lido de FLASH_FRENTES — mesmo
 // padrão de lookup já usado em flashOpcoesFrenteServico().
@@ -63821,7 +63982,7 @@ function flashOpcoesFrenteServico(frenteId) {
 // Campo opcional no topo do formulário (ao lado de Frente/Trecho) — some
 // sozinho se a frente selecionada não tiver tipo reconhecido.
 function flashHtmlCampoFrenteServico(d) {
-  if (!flashNovaMetodologia(d.frenteId) && !d.frenteServico) return ''; // obras em andamento: como até 10/12
+  if (!flashFRNovo(d.frenteId) && !d.frenteServico) return ''; // obras em andamento: como até 10/12
   const opcoes = flashOpcoesFrenteServico(d.frenteId);
   if (!opcoes.length) return '';
   return `
@@ -63842,7 +64003,7 @@ function flashSeveridadeItem(id, valor) {
   window._flashData.severidadeItens[id] = valor;
 }
 function flashHtmlSeveridadeItem(id, severidadeAtual) {
-  if (!flashNovaMetodologia((window._flashData || {}).frenteId) && !severidadeAtual) return '';
+  if (!flashFRNovo((window._flashData || {}).frenteId) && !severidadeAtual) return '';
   const idAttr = String(id).replace(/'/g, "\\'");
   return `
   <div class="form-group" style="margin:6px 0 0"><label style="font-size:.68rem">⚠️ Severidade</label>
@@ -63865,7 +64026,7 @@ function flashClasseResiduoItem(id, valor) {
   window._flashData.classeResiduoItens[id] = valor;
 }
 function flashHtmlClasseResiduoItem(id, classeAtual) {
-  if (!flashNovaMetodologia((window._flashData || {}).frenteId) && !classeAtual) return '';
+  if (!flashFRNovo((window._flashData || {}).frenteId) && !classeAtual) return '';
   const idAttr = String(id).replace(/'/g, "\\'");
   return `
   <div class="form-group" style="margin:6px 0 0"><label style="font-size:.68rem">🗑️ Classe do resíduo (NBR 10.004)</label>
@@ -63894,7 +64055,7 @@ function flashContarReincidencia(frenteId, frenteServico, itemId, idExcluir) {
   return count;
 }
 function flashHtmlReincidenciaBadge(frenteId, frenteServico, itemId) {
-  if (!flashNovaMetodologia(frenteId)) return '';
+  if (!flashFRNovo(frenteId)) return '';
   const n = flashContarReincidencia(frenteId, frenteServico, itemId, window._flashRegistroAtualId);
   if (!n) return '';
   return `<div style="margin-top:4px;font-size:.68rem;font-weight:700;color:#b8730a">⚠️ Reincidente — Não Conforme em ${n} vistoria${n === 1 ? '' : 's'} anterior${n === 1 ? '' : 'es'}${frenteServico ? ' nesta frente de serviço' : ' nesta frente'}.</div>`;
@@ -64931,7 +65092,7 @@ function flashHtmlOutrasVerificacoes(d) {
       <td style="padding:5px 6px;border-bottom:1px solid var(--border);vertical-align:top">
         <input value="${(o.descricao || '').replace(/"/g,'&quot;')}" oninput="flashCampoOutraVerificacao('${o.id}', 'descricao', this.value)" placeholder="Descreva a verificação..." style="width:100%;font-size:.76rem;padding:3px 6px;border:1px solid var(--border);border-radius:5px">
         ${o.resposta==='NC' ? `<textarea placeholder="Descreva a não conformidade..." oninput="flashCampoOutraVerificacao('${o.id}', 'obs', this.value)" style="width:100%;margin-top:5px;font-size:.72rem;padding:4px 7px;border:1px solid var(--border);border-radius:5px;font-family:inherit" rows="2">${(o.obs || '').replace(/</g,'&lt;')}</textarea>
-        ${(flashNovaMetodologia(d.frenteId) || o.severidade || o.classeResiduo) ? `<div class="form-group" style="margin:6px 0 0"><label style="font-size:.68rem">⚠️ Severidade</label>
+        ${(flashFRNovo(d.frenteId) || o.severidade || o.classeResiduo) ? `<div class="form-group" style="margin:6px 0 0"><label style="font-size:.68rem">⚠️ Severidade</label>
           <select onchange="flashCampoOutraVerificacao('${o.id}', 'severidade', this.value)" style="font-size:.72rem;padding:3px 6px">
             <option value="">-- Selecione --</option>
             ${FLASH_SEVERIDADES.map(s => `<option ${o.severidade === s ? 'selected' : ''}>${s}</option>`).join('')}
@@ -65425,7 +65586,7 @@ function flashHtmlHistorico() {
     const marcadosVerif = Object.values(f.ckVerificacoes || {}).filter(Boolean).length;
     const linhaDetalhe = detalheV2
       ? `📋 IDA${f.TemSupressao ? ' · 🌳 c/ supressão' : ''}${(f.fotos||[]).length ? ' · 📷 ' + f.fotos.length : ''}${pct!=null ? ' · 📊 '+pct.toFixed(0)+'%' : ''}`
-      : `✅ ${marcadosAtiv}/${FLASH_ATIVIDADES.length} atividades · ${marcadosVerif}/${FLASH_VERIFICACOES_V1.length} verificações${(f.fotos||[]).length ? ' · 📷 ' + f.fotos.length : ''}${pct!=null ? ' · 📊 '+pct.toFixed(0)+'%' : ''}`;
+      : `✅ ${marcadosAtiv}/${FLASH_ATIVIDADES.length} atividades · ${marcadosVerif}/${_FLASH_IDS_VERIF_V1.size} verificações${(f.fotos||[]).length ? ' · 📷 ' + f.fotos.length : ''}${pct!=null ? ' · 📊 '+pct.toFixed(0)+'%' : ''}`;
     // Só a Diretoria exclui direto; colaborador/coordenador precisam solicitar
     // com motivo, e a Diretoria aprova/rejeita — ver flashSolicitarExclusao()/
     // flashResponderSolicitacaoExclusao() (decisão de 14/08/2026).
@@ -66009,7 +66170,7 @@ async function _flashGerarDoc(d, numOverride) {
       const obsLines = (l.resposta === 'NC' && l.obs) ? doc.splitTextToSize('Obs: ' + l.obs, colDesc - 0.35) : [];
       const severidadeLines = (l.resposta === 'NC' && l.severidade) ? doc.splitTextToSize('Severidade: ' + l.severidade, colDesc - 0.35) : [];
       const classeLines = (l.resposta === 'NC' && l.classeResiduo) ? doc.splitTextToSize('Classe do resíduo: ' + l.classeResiduo, colDesc - 0.35) : [];
-      const nReinc = (l.resposta === 'NC' && flashNovaMetodologia(frenteId)) ? flashContarReincidencia(frenteId, frenteServico, l.id, window._flashRegistroAtualId) : 0;
+      const nReinc = (l.resposta === 'NC' && flashFRNovo(frenteId)) ? flashContarReincidencia(frenteId, frenteServico, l.id, window._flashRegistroAtualId) : 0;
       const reincTxt = nReinc ? ('Reincidente — Não Conforme em ' + nReinc + ' vistoria' + (nReinc === 1 ? '' : 's') + ' anterior' + (nReinc === 1 ? '' : 'es') + (frenteServico ? ' nesta frente de serviço' : ' nesta frente') + '.') : '';
       const reincLines = reincTxt ? doc.splitTextToSize(reincTxt, colDesc - 0.35) : [];
       const bloqTxt = (l.resposta === 'NC' && l.bloqueante) ? 'Item bloqueante — Não Conforme aqui pode justificar paralisação da atividade.' : '';
@@ -66088,7 +66249,7 @@ async function _flashGerarDoc(d, numOverride) {
         const obsLines = (r === 'NC' && obs) ? doc.splitTextToSize('Obs: ' + obs, colDesc - 0.35) : [];
         const severidade = severidadeItens && severidadeItens[it.cod];
         const severidadeLines = (r === 'NC' && severidade) ? doc.splitTextToSize('Severidade: ' + severidade, colDesc - 0.35) : [];
-        const nReinc = (r === 'NC' && flashNovaMetodologia(frenteId)) ? flashContarReincidencia(frenteId, frenteServico, it.cod, window._flashRegistroAtualId) : 0;
+        const nReinc = (r === 'NC' && flashFRNovo(frenteId)) ? flashContarReincidencia(frenteId, frenteServico, it.cod, window._flashRegistroAtualId) : 0;
         const reincTxt = nReinc ? ('Reincidente — Não Conforme em ' + nReinc + ' vistoria' + (nReinc === 1 ? '' : 's') + ' anterior' + (nReinc === 1 ? '' : 'es') + (frenteServico ? ' nesta frente de serviço' : ' nesta frente') + '.') : '';
         const reincLines = reincTxt ? doc.splitTextToSize(reincTxt, colDesc - 0.35) : [];
         const prazoTxt = (r === 'NC' && prazoItens && prazoItens[it.cod]) ? flashTextoPrazoCumprimento(prazoItens[it.cod], (dataCumprimentoItens||{})[it.cod], (statusCumprimentoItens||{})[it.cod]) : '';
