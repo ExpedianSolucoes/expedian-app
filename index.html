@@ -8426,7 +8426,16 @@ async function pcSincronizarDespesa(id, dataPag, banco) {
       // "Observacoes" (plural), por isso o de-para aqui.
       NumeroNF: i.NumeroNF || '', Observacao: i.Observacoes || '',
       ConferidoPor: i.ConferidoPor || '', DataConferencia: i.DataConferencia || '',
+      // Prestação já conferida pelo Financeiro antes do pagamento: o lançamento
+      // em Despesas já nasce conferido e o comprovante vai direto para o banco.
+      Conferido: !!i.Conferido, ConferidoEm: i.Conferido ? new Date().toISOString() : '',
     });
+    if (despesa && despesa.Id && i.Conferido && i.ComprovanteUrl) {
+      try {
+        const mov = await finMoverDocConferidoParaMovimento('Despesas', { ComprovanteUrl: i.ComprovanteUrl, DataPagamento: dataPag, Banco: banco, Empresa: empresaRd });
+        if (mov) showToast('📁 Comprovante da prestação movido para o Movimento Mensal (' + banco + ').');
+      } catch (e) { console.warn('[Prestação] mover para Movimento Mensal', e); }
+    }
     if (despesa && despesa.Id) {
       const atual = await dbLer('PrestacaoContas');
       const idx2 = atual.findIndex(r => r.Id === id);
@@ -13076,6 +13085,7 @@ async function carregarContasPagar() {
   // liberava Diretoria, então Coordenação via a página mas a lista ficava
   // presa em "Acesso restrito à Diretoria").
   if (!['diretoria','coordenador'].includes(currentProfile)) { el.innerHTML = '<div style="color:var(--text-muted);font-size:.85rem;padding:12px">🔒 Acesso restrito à Diretoria e Coordenação.</div>'; return; }
+  try { await finProcessarConferenciasAuto(); } catch (e) { console.warn('[Conferência automática]', e); }
   const token=await getSharePointToken();
   if(!token){el.innerHTML='<div style="color:var(--text-muted);font-size:.85rem;padding:12px">🔒 Sessão Microsoft expirou ou falhou. <button class="btn-secondary" style="font-size:.76rem;padding:4px 10px;margin-left:6px" onclick="reconectarMicrosoft()">🔄 Reconectar</button></div>';return;}
   try {
@@ -16370,8 +16380,8 @@ async function trfToggleConferido(parId, estavaConferido) {
   const par = (window._trfPares || []).find(p => p.id === parId);
   if (!par) { showToast('⚠️ Transferência não encontrada.'); return; }
   const campos = estavaConferido
-    ? { Conferido: false, ConferidoPor: '', ConferidoEm: '' }
-    : { Conferido: true, ConferidoPor: (window._currentUser && window._currentUser.name) || '', ConferidoEm: new Date().toISOString() };
+    ? { Conferido: false, ConferidoPor: '', ConferidoEm: '', ConferidoAuto: false }
+    : { Conferido: true, ConferidoPor: (window._currentUser && window._currentUser.name) || '', ConferidoEm: new Date().toISOString(), ConferidoAuto: false };
   if (par.saida) await dbAtualizar('Despesas', par.saida.Id, campos);
   if (par.entrada) await dbAtualizar('Receitas', par.entrada.Id, campos);
   showToast(estavaConferido ? '↩️ Conferência desfeita.' : '✅ Transferência conferida.');
@@ -21668,6 +21678,7 @@ async function carregarDespesas() {
   const el = document.getElementById('lista-despesas');
   if (!el) return;
   if (currentProfile !== 'diretoria') { el.innerHTML = '<div style="color:var(--text-muted);font-size:.85rem;padding:12px">🔒 Acesso restrito à Diretoria.</div>'; return; }
+  try { await finProcessarConferenciasAuto(); } catch (e) { console.warn('[Conferência automática]', e); }
   // Seleção múltipla p/ exclusão em lote (pedido 11/10/2026) — reinicia a cada
   // recarga da lista (filtro novo = seleção perde o sentido).
   window._rdSelecionados = new Set();
@@ -73605,8 +73616,12 @@ async function finMoverDocConferidoParaMovimento(tabela, reg) {
     if (!ri.ok) { console.warn('[OD] Conferido: não achei o arquivo do link', ri.status); return null; }
     const item = await ri.json();
     const caminhoAtual = decodeURIComponent((item.parentReference && item.parentReference.path) || '');
-    const estaEmCP = /\/04 - Contas a Pagar(\/|$)/.test(caminhoAtual) || /Dados Operacionais\/(ContasPagar|Despesas)(\/|$)/.test(caminhoAtual);
-    if (!estaEmCP) return null; // já está no Movimento Mensal, ou é Prestação/Recibo — não mexe
+    // 27/12/2026 (pedido Tiago): Prestação de Contas também — depois de paga
+    // (vira lançamento em Despesas) e marcada como Conferido, o comprovante sai
+    // da pasta da Prestação no APP e vai para o Movimento Mensal › mês do
+    // pagamento › pasta do banco que pagou, igual Contas a Pagar.
+    const estaEmCP = /\/04 - Contas a Pagar(\/|$)/.test(caminhoAtual) || /Dados Operacionais\/(ContasPagar|Despesas|PrestacaoContas)(\/|$)/.test(caminhoAtual);
+    if (!estaEmCP) return null; // já está no Movimento Mensal, ou é Recibo — não mexe
     const chave = odChaveEmpresaFin(reg.Empresa);
     const raiz = await _resolverRaizMovimento(token, chave);
     if (!raiz) return null;
@@ -73627,7 +73642,7 @@ async function finMoverDocConferidoParaMovimento(tabela, reg) {
     const novo = await resp.json();
     const novaUrl = novo.webUrl || url;
     // Atualiza o link em TODO lançamento que apontava pro mesmo arquivo
-    for (const t of ['Despesas', 'ContasPagar']) {
+    for (const t of ['Despesas', 'ContasPagar', 'PrestacaoContas']) {
       const lista = await dbLerSeguro(t).catch(() => []);
       for (const r of (lista || [])) {
         if (r.ComprovanteUrl === url) await dbAtualizar(t, r.Id, { ComprovanteUrl: novaUrl, ComprovanteNome: novo.name || r.ComprovanteNome || '' });
@@ -74135,7 +74150,7 @@ const TABELAS_BPO_FINANCEIRO = [
   'bpo_impostos_v2', 'bpo_transferencias_v1'
 ];
 // Tabelas (dbLer/dbInserir/dbAtualizar/dbSalvar) que ficam SÓ na pasta central restrita.
-const TABELAS_RESTRITAS_DIRETORIA = ['DadosProtegidosDiretoria', 'ChecklistFrotaSelos', 'ContasPagar', 'ContasReceber', 'Despesas', 'FrotaResumo', 'LucrosResumo', 'RVResumo', 'SociosResumo', 'contratos', 'Empreendimentos', 'Outorgas', 'OrcamentosProjetos', 'Recibos', 'Concorrencias', 'CatalogoCustosOrcamento', ...TABELAS_BPO_FINANCEIRO];
+const TABELAS_RESTRITAS_DIRETORIA = ['DadosProtegidosDiretoria', 'ConferenciasAuto', 'ChecklistFrotaSelos', 'ContasPagar', 'ContasReceber', 'Despesas', 'FrotaResumo', 'LucrosResumo', 'RVResumo', 'SociosResumo', 'contratos', 'Empreendimentos', 'Outorgas', 'OrcamentosProjetos', 'Recibos', 'Concorrencias', 'CatalogoCustosOrcamento', ...TABELAS_BPO_FINANCEIRO];
 // Prefixos de subpasta (OD_FOLDERS ou caminhos relativos de upload) que ficam SÓ na pasta central restrita.
 const PASTAS_RESTRITAS_DIRETORIA = ['Contratos'];
 
@@ -81482,8 +81497,8 @@ async function gerarPDFapr(id, tipoAPR) {
    enquanto for a mesma pessoa, e já deixar pronto pro dia que não for. */
 async function finToggleConferido(tabela, id, estavaConferido) {
   const campos = estavaConferido
-    ? { Conferido: false, ConferidoPor: '', ConferidoEm: '' }
-    : { Conferido: true, ConferidoPor: (window._currentUser && window._currentUser.name) || '', ConferidoEm: new Date().toISOString() };
+    ? { Conferido: false, ConferidoPor: '', ConferidoEm: '', ConferidoAuto: false }
+    : { Conferido: true, ConferidoPor: (window._currentUser && window._currentUser.name) || '', ConferidoEm: new Date().toISOString(), ConferidoAuto: false };
   await dbAtualizar(tabela, id, campos);
   showToast(estavaConferido ? '↩️ Conferência desfeita.' : '✅ Marcado como conferido.');
   if (!estavaConferido && (tabela === 'Despesas' || tabela === 'ContasPagar')) {
@@ -81637,10 +81652,65 @@ async function rdConfirmarRegistrarPagamento(id) {
   if (ok) carregarDespesas();
 }
 
+/* ===== Conferência automática (pedido Tiago 27/12/2026: "quando você juntar o
+   comprovante com o lançamento e mover para a pasta do mês/banco/empresa,
+   colocar algo como conferência automática no APP pra eu saber que foi você
+   e não eu") =====
+   A tarefa agendada das 17:30 (que junta comprovante + documento) registra
+   cada conciliação em db/ConferenciasAuto.json — ela não mexe nas tabelas do
+   APP. Quando a Diretoria abre Despesas ou Contas a Pagar, o APP lê esses
+   registros e, para o lançamento já pago: marca Conferido com a marca
+   "🤖 Conferência automática" e move o documento para Movimento Mensal ›
+   mês do pagamento › banco (mesma função do Conferido manual). Lançamento
+   ainda não pago fica com o selo "🤖 comprovante juntado" até ser pago. */
+const FIN_CONF_AUTO_POR = '🤖 Conferência automática';
+async function finProcessarConferenciasAuto(forcar) {
+  if (currentProfile !== 'diretoria') return;
+  if (!forcar && window._confAutoUltima && Date.now() - window._confAutoUltima < 5 * 60 * 1000) return;
+  window._confAutoUltima = Date.now();
+  let regs = [];
+  try { regs = await dbLerSeguro('ConferenciasAuto'); } catch (e) { regs = []; }
+  regs = Array.isArray(regs) ? regs : [];
+  const mapa = {};
+  regs.forEach(r => { if (r && r.Tabela && r.LancamentoId != null) mapa[r.Tabela + ':' + r.LancamentoId] = r; });
+  window._confAutoMap = mapa;
+  const pendentes = regs.filter(r => r && !r.Processado && (r.Tabela === 'Despesas' || r.Tabela === 'ContasPagar'));
+  if (!pendentes.length) return;
+  let feitos = 0, movidos = 0;
+  const cache = {};
+  for (const r of pendentes) {
+    try {
+      if (!cache[r.Tabela]) cache[r.Tabela] = await dbLerSeguro(r.Tabela);
+      const reg = (cache[r.Tabela] || []).find(x => String(x.Id) === String(r.LancamentoId));
+      if (!reg) continue;
+      const pago = r.Tabela === 'Despesas' || reg.Status === 'Pago';
+      if (!pago) continue; // espera ser pago para saber mês/banco
+      if (!reg.Conferido) {
+        await dbAtualizar(r.Tabela, reg.Id, { Conferido: true, ConferidoPor: FIN_CONF_AUTO_POR, ConferidoEm: r.Data || new Date().toISOString(), ConferidoAuto: true });
+        reg.Conferido = true; reg.ConferidoAuto = true;
+      }
+      const mov = await finMoverDocConferidoParaMovimento(r.Tabela, reg);
+      if (mov) movidos++;
+      await dbAtualizar('ConferenciasAuto', r.Id, { Processado: true, ProcessadoEm: new Date().toISOString(), MovidoParaMovimento: !!mov });
+      r.Processado = true;
+      feitos++;
+    } catch (e) { console.warn('[Conferência automática]', r, e); }
+  }
+  if (feitos) showToast(`🤖 ${feitos} lançamento(s) com conferência automática${movidos ? ` · ${movidos} documento(s) levados para o Movimento Mensal` : ''}.`);
+  return feitos;
+}
 function finBadgeConferencia(tabela, i) {
   const data = i.ConferidoEm ? new Date(i.ConferidoEm).toLocaleDateString('pt-BR') : '';
+  const auto = (window._confAutoMap || {})[tabela + ':' + i.Id];
+  if (i.Conferido && (i.ConferidoAuto || i.ConferidoPor === FIN_CONF_AUTO_POR)) {
+    return `<span style="white-space:nowrap"><span style="font-size:.63rem;color:#6d28d9;font-weight:700" title="Conferido automaticamente em ${data}: comprovante juntado ao documento${auto && auto.ArquivoFinal ? ' — ' + String(auto.ArquivoFinal).replace(/"/g,'&quot;') : ''}">🤖 Conferência automática</span> <button class="btn-secondary" style="padding:1px 4px;font-size:.6rem" title="Desfazer conferência" onclick="finToggleConferido('${tabela}', ${i.Id}, true)">↩️</button></span>`;
+  }
+  if (!i.Conferido && auto) {
+    return `<span style="white-space:nowrap"><span style="font-size:.6rem;color:#6d28d9" title="Comprovante de pagamento já juntado ao documento em ${auto.Data ? new Date(auto.Data).toLocaleDateString('pt-BR') : ''}. Assim que o lançamento estiver pago, o APP marca a conferência automática e leva para o banco.">🤖 comprovante juntado</span> <button class="btn-secondary" style="padding:2px 6px;font-size:.63rem" title="Marcar este lançamento como conferido" onclick="finToggleConferido('${tabela}', ${i.Id}, false)">⚪ Conferir</button></span>`;
+  }
   return i.Conferido
-    ? `<span style="white-space:nowrap"><span style="font-size:.63rem;color:var(--green-main)" title="Conferido por ${(i.ConferidoPor||'').replace(/"/g,'&quot;')} em ${data}">✅ Conferido</span> <button class="btn-secondary" style="padding:1px 4px;font-size:.6rem" title="Desfazer conferência" onclick="finToggleConferido('${tabela}', ${i.Id}, true)">↩️</button></span>`
+    ? `<span style="white-space:nowrap"><span style="font-size:.63rem;color:var(--green-main)" title="Conferido por ${(i.ConferidoPor||'').replace(/"/g,'&quot;')} em ${data}">✅ Conferido</span>
+ <button class="btn-secondary" style="padding:1px 4px;font-size:.6rem" title="Desfazer conferência" onclick="finToggleConferido('${tabela}', ${i.Id}, true)">↩️</button></span>`
     : `<button class="btn-secondary" style="padding:2px 6px;font-size:.63rem" title="Marcar este lançamento como conferido" onclick="finToggleConferido('${tabela}', ${i.Id}, false)">⚪ Conferir</button>`;
 }
 async function rdMarcarConferidosSelecionados() {
