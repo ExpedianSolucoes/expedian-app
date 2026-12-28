@@ -35100,6 +35100,253 @@ function _acessoColaboradores() {
   });
   return out.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 }
+
+/* == CADASTRO DA EQUIPE + ANIVERSÁRIOS + BOAS-VINDAS (pedido Tiago 28/12/2026) ==
+   "abasteça o APP com os colaboradores nome completo, data de nascimento (que
+   vou querer que me notifique do aniversário de cada um inclusive diretoria),
+   email corporativo e telefone" + "e função" + "quando for primeiro acesso no
+   APP dá boas-vindas ao sistema Expedian".
+   Os dados pessoais ficam na tabela CadastroEquipe, que é RESTRITA à diretoria
+   (pasta central) — nada disso fica no código público. O aviso de primeiro
+   acesso usa a tabela PrimeiroAcesso (pasta operacional, só e-mail e data). */
+const CADEQ_TABELA = 'CadastroEquipe';
+const CADEQ_GRUPOS = ['Diretoria', 'CLT', 'Prestador'];
+let _cadEqCache = null;
+
+function _cadEqEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function _cadEqDataBR(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '—';
+}
+// Dias até o próximo aniversário (0 = hoje) e a idade que a pessoa vai fazer.
+function _cadEqProximoAniv(iso, hoje) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  if (!m) return null;
+  hoje = hoje || new Date();
+  const h = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
+  const ano = +m[1], mes = +m[2] - 1, dia = +m[3];
+  // 29/02 em ano não bissexto vira 28/02
+  const dataNoAno = a => { const d = new Date(a, mes, dia); return d.getMonth() !== mes ? new Date(a, mes, dia - 1) : d; };
+  let prox = dataNoAno(h.getFullYear());
+  if (prox < h) prox = dataNoAno(h.getFullYear() + 1);
+  const dias = Math.round((prox - h) / 86400000);
+  return { dias, idade: prox.getFullYear() - ano, data: prox };
+}
+function _cadEqPodeVer() {
+  return (typeof currentProfile !== 'undefined' && currentProfile === 'diretoria');
+}
+async function cadEqCarregar(forcar) {
+  if (!_cadEqPodeVer()) return [];
+  if (_cadEqCache && !forcar) return _cadEqCache;
+  try {
+    const l = await dbLer(CADEQ_TABELA);
+    _cadEqCache = (Array.isArray(l) ? l : []).filter(r => r && r.Ativo !== false);
+  } catch (e) { _cadEqCache = _cadEqCache || []; }
+  return _cadEqCache;
+}
+// Aniversariantes de hoje até daqui a N dias, ordenados.
+function cadEqAniversariantes(lista, dias) {
+  const hoje = new Date();
+  return (lista || []).map(r => ({ r, p: _cadEqProximoAniv(r.Nascimento, hoje) }))
+    .filter(x => x.p && x.p.dias <= dias)
+    .sort((a, b) => a.p.dias - b.p.dias || String(a.r.Nome).localeCompare(String(b.r.Nome), 'pt-BR'));
+}
+function _cadEqTextoQuando(d) {
+  if (d === 0) return 'hoje';
+  if (d === 1) return 'amanhã';
+  return 'em ' + d + ' dias';
+}
+
+/* -- Card em Configurações (só diretoria) -- */
+async function cadEqRenderizarConfig() {
+  const el = document.getElementById('cfg-cadeq-lista'); if (!el) return;
+  if (!_cadEqPodeVer()) { el.innerHTML = ''; return; }
+  const lista = (await cadEqCarregar(true)).slice()
+    .sort((a, b) => CADEQ_GRUPOS.indexOf(a.Grupo) - CADEQ_GRUPOS.indexOf(b.Grupo) || String(a.Nome).localeCompare(String(b.Nome), 'pt-BR'));
+  const prox = cadEqAniversariantes(lista, 30);
+  const faltam = lista.filter(r => !r.Nascimento || !r.Telefone || !r.EmailCorp);
+  const th = 'padding:7px 8px;font-size:.7rem;text-align:left;border-bottom:2px solid var(--border);white-space:nowrap;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted)';
+  const td = 'padding:7px 8px;font-size:.78rem;vertical-align:middle';
+  const vazio = '<span style="color:var(--red);font-weight:700">falta</span>';
+  el.innerHTML = `
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+      <div style="flex:1 1 260px;background:var(--green-pale,#eef7ec);border-radius:10px;padding:10px 12px">
+        <div style="font-size:.72rem;font-weight:800;color:var(--green-main);margin-bottom:6px">🎂 PRÓXIMOS ANIVERSÁRIOS (30 DIAS)</div>
+        ${prox.length ? prox.map(x => `<div style="font-size:.8rem;margin:3px 0">${x.p.dias === 0 ? '🎉' : '•'} <strong>${_cadEqEsc(x.r.Nome)}</strong> — ${x.p.data.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} (${_cadEqTextoQuando(x.p.dias)}, faz ${x.p.idade} anos)</div>`).join('')
+          : '<div style="font-size:.8rem;color:var(--text-muted)">Nenhum nos próximos 30 dias.</div>'}
+      </div>
+      ${faltam.length ? `<div style="flex:1 1 220px;background:#fff6e5;border-radius:10px;padding:10px 12px">
+        <div style="font-size:.72rem;font-weight:800;color:#b26a00;margin-bottom:6px">⚠️ CADASTRO INCOMPLETO</div>
+        ${faltam.map(r => `<div style="font-size:.78rem;margin:2px 0">${_cadEqEsc(r.Nome)}: ${[!r.Nascimento && 'nascimento', !r.Telefone && 'telefone', !r.EmailCorp && 'e-mail'].filter(Boolean).join(', ')}</div>`).join('')}
+      </div>` : ''}
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <button class="btn-primary" onclick="cadEqAbrirForm()">➕ Adicionar pessoa</button>
+      <button class="btn-secondary" onclick="boasVindasMostrar(true)">👀 Ver tela de boas-vindas</button>
+    </div>
+    <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;min-width:820px">
+      <thead><tr><th style="${th}">Nome completo</th><th style="${th}">Função</th><th style="${th}">Vínculo</th><th style="${th}">Nascimento</th><th style="${th}">E-mail corporativo</th><th style="${th}">Telefone</th><th style="${th}"></th></tr></thead>
+      <tbody>${lista.length ? lista.map(r => {
+        const p = _cadEqProximoAniv(r.Nascimento);
+        const hoje = p && p.dias === 0;
+        return `<tr style="border-bottom:1px solid var(--border);${hoje ? 'background:#fff8e1' : ''}">
+          <td style="${td}"><strong>${_cadEqEsc(r.Nome)}</strong>${hoje ? ' 🎉' : ''}</td>
+          <td style="${td}">${_cadEqEsc(r.Funcao) || '—'}</td>
+          <td style="${td}">${_cadEqEsc(r.Grupo) || '—'}</td>
+          <td style="${td};white-space:nowrap">${r.Nascimento ? _cadEqDataBR(r.Nascimento) : vazio}</td>
+          <td style="${td}">${r.EmailCorp ? _cadEqEsc(r.EmailCorp) : vazio}</td>
+          <td style="${td};white-space:nowrap">${r.Telefone ? _cadEqEsc(r.Telefone) : vazio}</td>
+          <td style="${td};text-align:right"><button class="btn-secondary" style="padding:4px 10px;font-size:.75rem" onclick="cadEqAbrirForm(${Number(r.Id)})">✏️ Editar</button></td>
+        </tr>`; }).join('') : `<tr><td colspan="7" style="${td};color:var(--text-muted)">Nenhuma pessoa cadastrada ainda.</td></tr>`}</tbody>
+    </table></div>`;
+}
+
+function _cadEqMascaraTel(v) {
+  const d = String(v || '').replace(/\D/g, '').slice(0, 11);
+  if (d.length <= 2) return d ? '(' + d : '';
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+}
+function cadEqFecharForm() { const o = document.getElementById('cadeq-modal'); if (o) o.remove(); }
+function cadEqAbrirForm(id) {
+  if (!_cadEqPodeVer()) return;
+  const r = (id && (_cadEqCache || []).find(x => Number(x.Id) === Number(id))) || {};
+  cadEqFecharForm();
+  const inp = 'width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:.88rem;box-sizing:border-box';
+  const lab = 'display:block;font-size:.72rem;font-weight:700;color:var(--text-muted);margin:10px 0 4px';
+  const ov = document.createElement('div');
+  ov.id = 'cadeq-modal';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10050;display:flex;align-items:center;justify-content:center;padding:12px';
+  ov.innerHTML = `<div style="background:var(--card-bg,#fff);border-radius:14px;width:100%;max-width:520px;max-height:92vh;overflow:auto;padding:18px 20px;box-shadow:0 10px 40px rgba(0,0,0,.25)">
+    <div style="font-weight:800;font-size:1rem;margin-bottom:4px">${r.Id ? '✏️ Editar cadastro' : '➕ Nova pessoa'}</div>
+    <label style="${lab}">Nome completo</label><input id="cadeq-nome" style="${inp}" value="${_cadEqEsc(r.Nome)}">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 12px">
+      <div><label style="${lab}">Função</label><input id="cadeq-funcao" style="${inp}" value="${_cadEqEsc(r.Funcao)}"></div>
+      <div><label style="${lab}">Vínculo</label><select id="cadeq-grupo" style="${inp}">${CADEQ_GRUPOS.map(g => `<option ${r.Grupo === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
+      <div><label style="${lab}">Data de nascimento</label><input id="cadeq-nasc" type="date" style="${inp}" value="${_cadEqEsc(r.Nascimento)}"></div>
+      <div><label style="${lab}">Telefone</label><input id="cadeq-tel" inputmode="tel" style="${inp}" value="${_cadEqEsc(r.Telefone)}" oninput="this.value=_cadEqMascaraTel(this.value)" placeholder="(69) 99999-9999"></div>
+    </div>
+    <label style="${lab}">E-mail corporativo</label><input id="cadeq-email" type="email" style="${inp}" value="${_cadEqEsc(r.EmailCorp)}" placeholder="nome@expediansolucoes.com.br">
+    <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:18px">
+      <div>${r.Id ? `<button class="btn-secondary" style="color:var(--red)" onclick="cadEqSalvar(${Number(r.Id)}, true)">🗂️ Desligado (tirar da lista)</button>` : ''}</div>
+      <div style="display:flex;gap:8px"><button class="btn-secondary" onclick="cadEqFecharForm()">Cancelar</button>
+      <button class="btn-primary" id="cadeq-salvar" onclick="cadEqSalvar(${r.Id ? Number(r.Id) : 0})">💾 Salvar</button></div>
+    </div></div>`;
+  ov.addEventListener('click', e => { if (e.target === ov) cadEqFecharForm(); });
+  document.body.appendChild(ov);
+}
+async function cadEqSalvar(id, desligar) {
+  if (!_cadEqPodeVer()) { showToast('⚠️ Só a diretoria edita o cadastro.'); return; }
+  const v = k => { const e = document.getElementById(k); return e ? e.value.trim() : ''; };
+  const campos = desligar ? { Ativo: false } : {
+    Nome: v('cadeq-nome'), Funcao: v('cadeq-funcao'), Grupo: v('cadeq-grupo'),
+    Nascimento: v('cadeq-nasc'), Telefone: v('cadeq-tel'), EmailCorp: v('cadeq-email').toLowerCase(),
+  };
+  if (!desligar && !campos.Nome) { showToast('⚠️ Informe o nome completo.'); return; }
+  const btn = document.getElementById('cadeq-salvar'); if (btn) btn.disabled = true;
+  const quem = (window._currentUser && window._currentUser.name) || '';
+  const agora = new Date().toISOString();
+  const { ok } = await _dbGravarComRetry(CADEQ_TABELA, lista => {
+    lista = Array.isArray(lista) ? lista : [];
+    let r = id ? lista.find(x => Number(x.Id) === Number(id)) : null;
+    if (!r) { r = { Id: Date.now(), Created: agora, Ativo: true }; lista.push(r); }
+    Object.assign(r, campos, { AtualizadoEm: agora, AtualizadoPor: quem });
+    return lista;
+  });
+  if (btn) btn.disabled = false;
+  if (!ok) { showToast('❌ Não consegui salvar no OneDrive. Tente de novo.'); return; }
+  cadEqFecharForm();
+  showToast(desligar ? '🗂️ Retirado da lista.' : '✅ Cadastro salvo.');
+  await cadEqRenderizarConfig();
+  setTimeout(() => atualizarBadgeNotificacoes(), 300);
+}
+
+/* -- Itens de aniversário no sino (diretoria): hoje e próximos 7 dias -- */
+async function cadEqItensSino() {
+  if (!_cadEqPodeVer()) return [];
+  const lista = await cadEqCarregar();
+  return cadEqAniversariantes(lista, 7).map(x => ({
+    icone: x.p.dias === 0 ? '🎉' : '🎂',
+    titulo: x.p.dias === 0 ? 'Hoje é aniversário de ' + x.r.Nome : 'Aniversário ' + _cadEqTextoQuando(x.p.dias),
+    subtitulo: (x.p.dias === 0 ? '' : x.r.Nome + ' — ') + x.p.data.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' · faz ' + x.p.idade + ' anos' + (x.r.Telefone ? ' · ' + x.r.Telefone : ''),
+    _q: '',
+    acao: () => navigate('config'),
+  }));
+}
+// Aviso no canto da tela ao entrar — uma vez por dia por aparelho.
+async function cadEqAvisarNoLogin() {
+  if (!_cadEqPodeVer()) return;
+  const hojeKey = 'cadeq_aviso_' + new Date().toISOString().slice(0, 10);
+  try { if (localStorage.getItem(hojeKey)) return; } catch (e) {}
+  const lista = await cadEqCarregar(true);
+  const prox = cadEqAniversariantes(lista, 7);
+  if (!prox.length) return;
+  const hoje = prox.filter(x => x.p.dias === 0);
+  const depois = prox.filter(x => x.p.dias > 0);
+  if (hoje.length) {
+    _notifMostrarPush('🎉 Aniversário hoje!', hoje.map(x => `${x.r.Nome} faz ${x.p.idade} anos`).join(' · ') + '. Não esqueça de dar os parabéns!', 'config');
+  }
+  if (depois.length) {
+    _notifMostrarCard('🎂 Aniversários desta semana', depois.map(x => `${x.r.Nome.split(' ')[0]} (${x.p.data.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })})`).join(' · '), 'config');
+  }
+  try { localStorage.setItem(hojeKey, '1'); } catch (e) {}
+}
+
+/* -- Boas-vindas no primeiro acesso -- */
+const BOAS_VINDAS_TABELA = 'PrimeiroAcesso';
+function boasVindasFechar() { const o = document.getElementById('boas-vindas-modal'); if (o) o.remove(); }
+function boasVindasMostrar(soPrevia) {
+  boasVindasFechar();
+  const u = window._currentUser || {};
+  const primeiro = String(u.name || '').split(' ')[0] || '';
+  const item = (ic, t, d) => `<div style="display:flex;gap:10px;align-items:flex-start;margin:10px 0"><div style="font-size:1.3rem;line-height:1">${ic}</div><div><div style="font-weight:700;font-size:.86rem">${t}</div><div style="font-size:.78rem;color:var(--text-muted)">${d}</div></div></div>`;
+  const ov = document.createElement('div');
+  ov.id = 'boas-vindas-modal';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(10,40,20,.55);z-index:10060;display:flex;align-items:center;justify-content:center;padding:14px';
+  ov.innerHTML = `<div style="background:var(--card-bg,#fff);border-radius:18px;width:100%;max-width:480px;max-height:92vh;overflow:auto;box-shadow:0 14px 50px rgba(0,0,0,.3)">
+    <div style="background:linear-gradient(135deg,#1f5c2e,#7cc576);color:#fff;padding:22px 22px 18px;border-radius:18px 18px 0 0">
+      <div style="font-size:2rem;line-height:1">🌿</div>
+      <div style="font-size:1.25rem;font-weight:800;margin-top:8px">Bem-vindo(a) ao Sistema Expedian${primeiro ? ', ' + _cadEqEsc(primeiro) : ''}!</div>
+      <div style="font-size:.84rem;opacity:.92;margin-top:4px">Aqui você faz o seu trabalho de campo e acompanha suas solicitações, tudo num lugar só.</div>
+    </div>
+    <div style="padding:14px 22px 20px">
+      ${item('⚙️', 'Operacional', 'APR, checklists e os serviços de campo que foram liberados pra você.')}
+      ${item('📝', 'Solicitações', 'Peça adiantamento, equipamento ou o que precisar e acompanhe a resposta.')}
+      ${item('🔔', 'Sino de avisos', 'Quando algo seu for aprovado ou precisar de atenção, aparece aqui.')}
+      ${item('👤', 'Meus Dados', 'Confira suas informações e documentos.')}
+      <div style="font-size:.76rem;color:var(--text-muted);background:var(--green-pale,#eef7ec);border-radius:10px;padding:9px 11px;margin-top:6px">Dúvidas? Fale com a coordenação ou a diretoria. Bom trabalho! 💚</div>
+      <button class="btn-primary" style="width:100%;margin-top:14px;padding:11px" onclick="boasVindasFechar()">Começar</button>
+    </div></div>`;
+  document.body.appendChild(ov);
+  if (soPrevia) return;
+}
+async function boasVindasVerificar(user) {
+  const email = String((user && user.email) || '').toLowerCase();
+  if (!email) return;
+  const chave = 'bv_ok_' + email;
+  try { if (localStorage.getItem(chave)) return; } catch (e) {}
+  if (!navigator.onLine) return;
+  let lista;
+  try { lista = await dbLer(BOAS_VINDAS_TABELA); } catch (e) { return; }
+  if (!Array.isArray(lista)) return;
+  const nomeNorm = String(user.name || '').trim().toLowerCase();
+  const ja = lista.some(r => String(r.Email || '').toLowerCase() === email || (nomeNorm && String(r.Nome || '').trim().toLowerCase() === nomeNorm));
+  if (!ja) {
+    boasVindasMostrar();
+    const agora = new Date().toISOString();
+    await _dbGravarComRetry(BOAS_VINDAS_TABELA, l => {
+      l = Array.isArray(l) ? l : [];
+      if (!l.some(r => String(r.Email || '').toLowerCase() === email)) l.push({ Id: Date.now(), Created: agora, Email: email, Nome: user.name || '', PrimeiroAcessoEm: agora });
+      return l;
+    }).catch(() => {});
+  }
+  try { localStorage.setItem(chave, '1'); } catch (e) {}
+}
+
 async function acessosRenderizarConfig() {
   const el = document.getElementById('cfg-acessos-lista'); if (!el) return;
   await acessosCarregar(true);
@@ -35152,8 +35399,15 @@ function pageConfig() {
   setTimeout(() => cfgAtualizarStatusBackup(), 150);
 
   setTimeout(() => acessosRenderizarConfig(), 150);
+  setTimeout(() => cadEqRenderizarConfig(), 200);
   return `
   <div class="page-header"><h1>Configurações</h1></div>
+
+  ${currentProfile === 'diretoria' ? `<div class="card" style="margin-bottom:24px;border-left:4px solid #f5a623">
+    <div class="card-title" style="font-size:.88rem;font-weight:700;margin-bottom:4px">🎂 Cadastro da Equipe</div>
+    <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px">Nome completo, função, nascimento, e-mail corporativo e telefone de todos — diretoria inclusive. Só a diretoria vê. Os aniversários aparecem no sino e num aviso ao entrar.</p>
+    <div id="cfg-cadeq-lista"><div style="color:var(--text-muted);font-size:.85rem;padding:12px">Carregando...</div></div>
+  </div>` : ''}
 
   <div class="card" style="margin-bottom:24px;border-left:4px solid var(--brand-green,#7cc576)">
     <div class="card-title" style="font-size:.88rem;font-weight:700;margin-bottom:4px">🔑 Acesso dos colaboradores aos serviços do Operacional</div>
@@ -35353,6 +35607,9 @@ const users = {
   'brendo@expediansolucoes.com.br': { profile: 'colaborador', name: 'Brendo Lima Brito', initials: 'BL', role: 'Auxiliar de Campo', tipo: 'email' },
   'marcos@expediansolucoes.com.br': { profile: 'colaborador', name: 'Marcos Fernandes da Silva', initials: 'MF', role: 'Biólogo', tipo: 'email' },
   'nathaliaolivio@expediansolucoes.com.br': { profile: 'colaborador', name: 'Nathalia Olívio Pereira', initials: 'NO', role: 'Técnica Ambiental', tipo: 'email' },
+  // Admitidos em dez/2026 (e-mails criados em 28/12/2026).
+  'dionesnascimento@expediansolucoes.com.br': { profile: 'colaborador', name: 'Diones da Silva Nascimento', initials: 'DN', role: 'Técnico Ambiental', tipo: 'email' },
+  'rayannimendes@expediansolucoes.com.br': { profile: 'colaborador', name: 'Rayanni Mendes de Oliveira', initials: 'RM', role: 'Técnica Ambiental', tipo: 'email' },
 };
 // E-mails Microsoft reais que diferem do cadastro acima (pedido Tiago 21/11/2026:
 // "deixar sempre nome completo do colaborador como login"). O Enoque entra como
@@ -35571,6 +35828,8 @@ function applyLogin(user) {
 function _applyLoginInterno(user) {
   setTimeout(() => atualizarBadgeNotificacoes(), 2000);
   setTimeout(() => acessosCarregar(), 500);
+  setTimeout(() => { try { cadEqAvisarNoLogin(); } catch (e) {} }, 4000);
+  setTimeout(() => { try { boasVindasVerificar(user); } catch (e) {} }, 1500);
   window._currentUser = user;
   currentProfile = user.profile;
   // Pedir permissão de notificação e checar pendências periodicamente, pra
@@ -72155,6 +72414,7 @@ async function atualizarBadgeNotificacoes() {
     // Lista detalhada exibida no dropdown do sino (clique em cada item abre a pendência).
     let _pessoaisDir = [];
     try { _pessoaisDir = await _notifItensPessoais(); } catch (e) {}
+    try { _pessoaisDir = _pessoaisDir.concat(await cadEqItensSino()); } catch (e) {}
     window._notifItens = _pessoaisDir.slice();
     contasPagarAprovacao.forEach(r => window._notifItens.push({
       icone: '💰', titulo: 'Conta a pagar aguardando aprovação',
@@ -74496,6 +74756,8 @@ function initMsal() {
       'fabiola@expediansolucoes.com.br':           'colaborador',
       'acucio@expediansolucoes.com.br':            'colaborador',
       'taciane@expediansolucoes.com.br':           'colaborador',
+      'dionesnascimento@expediansolucoes.com.br':  'colaborador',
+      'rayannimendes@expediansolucoes.com.br':     'colaborador',
     };
     return MAP[e] || 'colaborador';
   }
@@ -75455,7 +75717,7 @@ const TABELAS_BPO_FINANCEIRO = [
   'bpo_impostos_v2', 'bpo_transferencias_v1'
 ];
 // Tabelas (dbLer/dbInserir/dbAtualizar/dbSalvar) que ficam SÓ na pasta central restrita.
-const TABELAS_RESTRITAS_DIRETORIA = ['DadosProtegidosDiretoria', 'ConferenciasAuto', 'ChecklistFrotaSelos', 'ContasPagar', 'ContasReceber', 'Despesas', 'FrotaResumo', 'LucrosResumo', 'RVResumo', 'SociosResumo', 'contratos', 'Empreendimentos', 'Outorgas', 'OrcamentosProjetos', 'Recibos', 'Concorrencias', 'CatalogoCustosOrcamento', ...TABELAS_BPO_FINANCEIRO];
+const TABELAS_RESTRITAS_DIRETORIA = ['DadosProtegidosDiretoria', 'CadastroEquipe', 'ConferenciasAuto', 'ChecklistFrotaSelos', 'ContasPagar', 'ContasReceber', 'Despesas', 'FrotaResumo', 'LucrosResumo', 'RVResumo', 'SociosResumo', 'contratos', 'Empreendimentos', 'Outorgas', 'OrcamentosProjetos', 'Recibos', 'Concorrencias', 'CatalogoCustosOrcamento', ...TABELAS_BPO_FINANCEIRO];
 // Prefixos de subpasta (OD_FOLDERS ou caminhos relativos de upload) que ficam SÓ na pasta central restrita.
 const PASTAS_RESTRITAS_DIRETORIA = ['Contratos'];
 
