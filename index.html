@@ -47549,6 +47549,51 @@ const SIF_OBRAS_FAUNA = ['ldatptbcac', 'ldatcjrcrb'];
 if (window._sifObraMenu === undefined) window._sifObraMenu = null;
 if (window._sifCarregou === undefined) window._sifCarregou = false;
 
+/* -- Cadastro editável das obras (pedido Tiago 28/12/2026: "onde vou cadastrar
+   as empreiteiras das obras sem vínculo"). Tabela SifObrasCadastro, um registro
+   por obra (Id = id da frente). Sobrepõe os campos de FLASH_FRENTES em tempo de
+   execução, então Flash Report, Notificação, PDF e painéis passam a usar a
+   empreiteira cadastrada aqui. -- */
+if (window._sifCadastro === undefined) window._sifCadastro = null;
+if (window._sifEditando === undefined) window._sifEditando = null;
+function sifAplicarCadastro(lista) {
+  (lista || []).forEach(c => {
+    const fr = FLASH_FRENTES.find(f => f.id === c.Id); if (!fr) return;
+    if (c.Empreiteira !== undefined && c.Empreiteira !== null) fr.empreiteira = c.Empreiteira;
+    fr.emailEmpr = c.EmailEmpreiteira || fr.emailEmpr || '';
+    fr.emailEnergisa = c.EmailEnergisa || fr.emailEnergisa || '';
+    fr.fiscalExpedian = c.FiscalExpedian || fr.fiscalExpedian || '';
+  });
+}
+function sifGarantirCadastro() {
+  if (window._sifCadastro !== null || window._sifCadastroCarregando) return;
+  window._sifCadastroCarregando = true;
+  Promise.resolve(dbLer('SifObrasCadastro')).then(lista => {
+    window._sifCadastro = Array.isArray(lista) ? lista : [];
+    sifAplicarCadastro(window._sifCadastro);
+    if (window._sifCadastro.length && ['checklist_fiscalizacao_ero', 'checklist_flash', 'checklist_notif', 'painel_geral_ero'].includes(currentPage)) renderPage(currentPage);
+  }).catch(() => { window._sifCadastro = null; }).finally(() => { window._sifCadastroCarregando = false; });
+}
+async function sifSalvarCadastro(id) {
+  const v = k => ((document.getElementById('sifcad_' + k) || {}).value || '').trim();
+  const reg = { Id: id, Empreiteira: v('emp'), EmailEmpreiteira: v('emailemp'), EmailEnergisa: v('emailene'), FiscalExpedian: v('fiscal'),
+    AtualizadoPor: window._currentUser ? window._currentUser.name : '', AtualizadoEm: new Date().toISOString() };
+  showSyncStatus('Salvando dados da obra...');
+  const { ok } = await _dbGravarComRetry('SifObrasCadastro', lista => {
+    const l = Array.isArray(lista) ? lista.slice() : [];
+    const i = l.findIndex(x => x.Id === id);
+    if (i >= 0) l[i] = { ...l[i], ...reg }; else l.push(reg);
+    return l;
+  });
+  showSyncStatus(ok ? 'Salvo!' : 'Falha ao salvar', ok ? 'ok' : 'err', ok ? 2500 : 5000);
+  if (!ok) { showToast('❌ Não foi possível salvar os dados da obra.'); return; }
+  const lista = (window._sifCadastro || []).filter(x => x.Id !== id); lista.push(reg); window._sifCadastro = lista;
+  sifAplicarCadastro([reg]);
+  window._sifEditando = null;
+  showToast('✅ Dados da obra salvos.');
+  renderPage('checklist_fiscalizacao_ero');
+}
+
 function _sifEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 
 function sifResumoObra(fr) {
@@ -47608,6 +47653,7 @@ function sifAcao(acao, id) {
     case 'fauna': navigate('checklist_fauna'); break;
     case 'linha_tempo': _histObraCircuitoFiltro = id; navigate('checklist_historico_obra'); break;
     case 'painel': painelGeralAbrirDetalhe(id); break;
+    case 'cadastro': window._sifObraMenu = id; window._sifEditando = id; renderPage('checklist_fiscalizacao_ero'); break;
   }
 }
 
@@ -47656,18 +47702,41 @@ function sifHtmlMenuObra(id) {
       ${grupo('Registro e acompanhamento', [
         btn('painel', '📊', 'Painel da obra', 'Tudo da obra numa tela: FR, NC, kit, relatórios'),
         btn('linha_tempo', '🕓', 'Linha do tempo', 'Kickoff, decisões, combinados'),
+        btn('cadastro', '✏️', 'Dados da obra', 'Empreiteira, e-mails da notificação, fiscal'),
       ])}
+      ${window._sifEditando === id ? `
+      <div style="margin-top:14px;padding:12px;border:1.5px dashed var(--border);border-radius:10px">
+        <div style="font-size:.82rem;font-weight:800;margin-bottom:8px">✏️ Dados da obra</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
+          <div class="form-group" style="margin:0"><label>Empreiteira responsável</label><input id="sifcad_emp" value="${_sifEsc(fr.empreiteira || '')}" placeholder="Ex.: TC Engenharia"></div>
+          <div class="form-group" style="margin:0"><label>E-mail da empreiteira (notificações)</label><input id="sifcad_emailemp" type="email" value="${_sifEsc(fr.emailEmpr || '')}" placeholder="contato@empreiteira.com.br"></div>
+          <div class="form-group" style="margin:0"><label>E-mail Energisa (cópia)</label><input id="sifcad_emailene" type="email" value="${_sifEsc(fr.emailEnergisa || '')}" placeholder="fiscal@energisa.com.br"></div>
+          <div class="form-group" style="margin:0"><label>Fiscal Expedian responsável</label><input id="sifcad_fiscal" value="${_sifEsc(fr.fiscalExpedian || '')}" placeholder="Nome completo"></div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+          <button class="btn-primary" onclick="sifSalvarCadastro('${id}')">💾 Salvar</button>
+          <button class="btn-secondary" onclick="window._sifEditando=null;renderPage('checklist_fiscalizacao_ero')">Cancelar</button>
+        </div>
+      </div>` : ''}
     </div>
   </div>`;
 }
 
 function pageFiscalizacaoEro() {
+  sifGarantirCadastro();
   if (!window._sifCarregou) {
-    window._sifCarregou = true;
+    // Busca SEMPRE do OneDrive na 1ª entrada (não confia no cache do navegador,
+    // que pode estar velho: o FlashReportsEnergisa.json é grande demais pro
+    // localStorage e o cache local parava de ser atualizado — foi por isso que
+    // o FR de 10/12 da LDAT Pimenta Bueno/Cacoal "sumiu" da tela em 28/12).
+    window._sifCarregou = true; window._sifAtualizando = true;
     Promise.all([
-      window._flashHistorico === null || window._flashHistorico === undefined ? flashCarregarHistorico(false, true) : null,
-      window._ncHistorico === null || window._ncHistorico === undefined ? ncCarregarHistorico(false, true) : null,
-    ].map(p => Promise.resolve(p).catch(() => null))).then(() => { if (document.getElementById('sif-root') && currentPage === 'checklist_fiscalizacao_ero') renderPage('checklist_fiscalizacao_ero'); });
+      dbLerComEtag('FlashReportsEnergisa').then(r => { if (r && r.sucesso && Array.isArray(r.lista)) window._flashHistorico = r.lista; else window._sifFalhaLeitura = true; }),
+      dbLerComEtag('NotificacoesEnergisa').then(r => { if (r && r.sucesso && Array.isArray(r.lista)) window._ncHistorico = r.lista; else window._sifFalhaLeitura = true; }),
+    ].map(p => p.catch(() => { window._sifFalhaLeitura = true; }))).then(() => {
+      window._sifAtualizando = false;
+      if (currentPage === 'checklist_fiscalizacao_ero') renderPage('checklist_fiscalizacao_ero');
+    });
   }
   const novas = FLASH_FRENTES.filter(f => !SIF_OBRAS_HISTORICO.includes(f.id));
   const antigas = FLASH_FRENTES.filter(f => SIF_OBRAS_HISTORICO.includes(f.id));
@@ -47681,11 +47750,13 @@ function pageFiscalizacaoEro() {
   </div>
   <div class="card" style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
     <span style="font-size:.74rem;font-weight:700;color:var(--text-muted);margin-right:4px">Visão geral:</span>
-    ${ferramenta('painel_geral_ero', '📊', 'Painel Geral')}
+    ${ferramenta('painel_geral_ero', '📊', 'Painel Geral (por ano)')}
     <button class="btn-secondary" style="font-size:.78rem" onclick="window._flashCircuitoFiltro=null;window._flashMostrarForm=false;navigate('checklist_flash')">🚧 Todos os Flash Reports</button>
     <button class="btn-secondary" style="font-size:.78rem" onclick="window._ncCircuitoFiltro=null;window._ncMostrarForm=false;navigate('checklist_notif')">⚠️ Todas as Notificações</button>
     ${ferramenta('checklist_ero', '🌿', 'Monitoramento Ambiental ERO')}
   </div>
+  ${window._sifAtualizando ? '<div class="card" style="margin-bottom:12px;font-size:.8rem;background:#fff8e6">⏳ Buscando Flash Reports e Notificações atualizados no OneDrive... os números dos cartões se ajustam sozinhos quando terminar.</div>' : ''}
+  ${!window._sifAtualizando && window._sifFalhaLeitura ? '<div class="card" style="margin-bottom:12px;font-size:.8rem;background:#fce8e8">⚠️ Não consegui baixar os dados atualizados do OneDrive — os números podem estar desatualizados. <button class="btn-secondary" style="font-size:.72rem;padding:3px 8px" onclick="window._sifCarregou=false;window._sifFalhaLeitura=false;renderPage(\'checklist_fiscalizacao_ero\')">🔄 Tentar de novo</button></div>' : ''}
   <div style="font-size:.95rem;font-weight:800;margin:4px 0 10px">🏗️ Obras em fiscalização (${novas.length})</div>
   ${grid(novas)}
   <details style="margin-top:22px">
@@ -54375,6 +54446,13 @@ async function painelGeralCarregarDados(forcar) {
 }
 
 function painelGeralCalcularFrente(fr, flashList, ncList, mitList) {
+  // Filtro por ano (pedido 28/12/2026). '' = todos os anos.
+  const _ano = painelAnoSelecionado();
+  if (_ano) {
+    flashList = (flashList || []).filter(f => String(f.Data || '').startsWith(_ano));
+    ncList = (ncList || []).filter(n => String(n.Data || '').startsWith(_ano));
+    mitList = (mitList || []).filter(m => String(m.data || '').startsWith(_ano));
+  }
   const flashDaFrente = flashList.filter(f => f.FrenteId === fr.id);
   const flashPontuacoes = flashDaFrente.map(f => flashCalcularPontuacao(f));
   const flashComPct = flashPontuacoes.filter(r => typeof r.pct === 'number');
@@ -54398,7 +54476,7 @@ function painelGeralCalcularFrente(fr, flashList, ncList, mitList) {
   const fornValidados = fornConf + fornNaoConf;
   const fornConformePct = fornValidados ? (fornConf / fornValidados) * 100 : null;
 
-  const obraDaFrente = (window._obraHistorico||[]).filter(x => x.FrenteId === fr.id);
+  const obraDaFrente = (window._obraHistorico||[]).filter(x => x.FrenteId === fr.id && (!_ano || String(x.AnoReferencia) === _ano));
   const obraScores = obraDaFrente.map(r => obraCalcularScore(r)).filter(s => typeof s === 'number');
   const obraMediaPct = obraScores.length ? (obraScores.reduce((s,n) => s+n, 0) / obraScores.length) : null;
   const obraAtrasados = obraDaFrente.filter(r => { const s = obraSituacaoPrazo(r).situacao; return s === 'atrasado' || s === 'nao_entregue'; }).length;
@@ -54406,7 +54484,7 @@ function painelGeralCalcularFrente(fr, flashList, ncList, mitList) {
   // Histórico das Obras (pedido 01/10/2026): só um log de acontecimentos/
   // ações — não entra na Nota Geral nem no status crítico/atenção, é
   // puramente informativo.
-  const histObraDaFrente = (window._histObraLista||[]).filter(x => x.FrenteId === fr.id);
+  const histObraDaFrente = (window._histObraLista||[]).filter(x => x.FrenteId === fr.id && (!_ano || String(x.Data || '').startsWith(_ano)));
 
   const temDados = flashDaFrente.length > 0 || ncDaFrente.length > 0 || mitDaFrente.length > 0 || fornDaFrente.length > 0 || obraDaFrente.length > 0;
   const critico = ncAbertas > 0 || ncForaPrazo > 0 || mitNaoAceitavel > 0 || mitAcoesPendentes > 0 || fornNaoConf > 0 || obraAtrasados > 0;
@@ -54589,7 +54667,7 @@ function pagePainelGeralDetalheFrente() {
       <h1>${status.cor} ${fr.nome}</h1>
       <p>${fr.empreiteira||'—'}${fr.sigla?' · '+fr.sigla:''}${fr.municipio?' · '+fr.municipio:''} — ${fr.tipo==='canteiro'?'Canteiro de Obras':'Linha de Transmissão'}</p>
     </div>
-    <button class="btn-secondary" onclick="painelGeralFecharDetalhe()">← Painel Geral</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${painelHtmlSeletorAno('painel_geral_detalhe')}<button class="btn-secondary" onclick="navigate('checklist_fiscalizacao_ero')">← SIF</button><button class="btn-secondary" onclick="painelGeralFecharDetalhe()">← Painel Geral</button></div>
   </div>
 
   <div class="card" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;border-top:3px solid ${status.corCss}">
@@ -55494,7 +55572,25 @@ async function painelGeralGerarRelatorioMensalWord() {
   painelGeralFecharRelatorio();
 }
 
+function painelAnoSelecionado() {
+  if (window._painelAno === undefined) window._painelAno = String(new Date().getFullYear());
+  return window._painelAno || '';
+}
+function painelAnosDisponiveis() {
+  const anos = new Set([String(new Date().getFullYear())]);
+  (window._flashHistorico || []).forEach(f => { const a = String(f.Data || '').slice(0, 4); if (/^\d{4}$/.test(a)) anos.add(a); });
+  (window._ncHistorico || []).forEach(n => { const a = String(n.Data || '').slice(0, 4); if (/^\d{4}$/.test(a)) anos.add(a); });
+  return [...anos].sort().reverse();
+}
+function painelHtmlSeletorAno(rota) {
+  const sel = painelAnoSelecionado();
+  return `<select onchange="window._painelAno=this.value;renderPage('${rota}')" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);font-family:inherit;font-size:.8rem;font-weight:700">
+    ${painelAnosDisponiveis().map(a => `<option value="${a}" ${a === sel ? 'selected' : ''}>📅 ${a}</option>`).join('')}
+    <option value="" ${sel === '' ? 'selected' : ''}>📅 Todos os anos</option>
+  </select>`;
+}
 function pagePainelGeralEro() {
+  sifGarantirCadastro();
   if (window._flashHistorico === null || window._ncHistorico === null || window._mitHistorico === null || window._obraHistorico === null) {
     painelGeralCarregarDados();
   }
@@ -55516,6 +55612,7 @@ function pagePainelGeralEro() {
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn-secondary" onclick="painelGeralCarregarDados(true)">🔄 Atualizar</button>
         <button class="btn-secondary" onclick="navigate('checklist_fiscalizacao_ero')">← SIF</button>
+        ${painelHtmlSeletorAno('painel_geral_ero')}
       </div>
       <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px">
         <div class="kpi-card red" style="padding:8px 10px">
@@ -65754,6 +65851,7 @@ function flashHtmlDashboard() {
 }
 
 function pageChecklistFlash() {
+  sifGarantirCadastro();
   if (window._flashHistorico === null) flashCarregarHistorico();
 
   if (!window._flashMostrarForm) {
@@ -66682,6 +66780,14 @@ function ncNovoForm(frenteIdPreSelecionado, frOrigemIdPreSelecionado) {
     empresaExecutora: '', _empresaAuto: true,
   };
   window._ncData.empresaExecutora = ncEmpresaPadrao(window._ncData.frenteId);
+  ncPreencherEmailsCadastro();
+}
+function ncPreencherEmailsCadastro() {
+  const d = window._ncData; if (!d) return;
+  const fr = FLASH_FRENTES.find(f => f.id === d.frenteId); if (!fr) return;
+  if (!d.emailEmpr && fr.emailEmpr) d.emailEmpr = fr.emailEmpr;
+  if (!d.emailEnergisa && fr.emailEnergisa) d.emailEnergisa = fr.emailEnergisa;
+  if (!d.fiscal && fr.fiscalExpedian) d.fiscal = fr.fiscalExpedian;
 }
 if (!window._ncData) ncNovoForm();
 if (window._ncHistorico === undefined) window._ncHistorico = null;
@@ -66701,6 +66807,7 @@ function ncEmpresaPadrao(frenteId) {
 function ncAutoPreencherEmpresa() {
   const d = window._ncData;
   if (window._ncRegistroAtualId) return;
+  ncPreencherEmailsCadastro();
   if (d._empresaAuto === false) return;
   d.empresaExecutora = ncEmpresaPadrao(d.frenteId);
 }
@@ -67794,6 +67901,7 @@ function ncHtmlDashboard() {
    migração pra tabela nativa. Casa por FrenteId+Numero+Data pra não
    duplicar se for clicado mais de uma vez. -- */
 function pageChecklistNotif() {
+  sifGarantirCadastro();
   if (window._ncHistorico === null) ncCarregarHistorico();
   if (window._flashHistorico === null) flashCarregarHistorico();
 
