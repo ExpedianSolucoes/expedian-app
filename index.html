@@ -35349,6 +35349,222 @@ async function boasVindasVerificar(user) {
   try { localStorage.setItem(chave, '1'); } catch (e) {}
 }
 
+
+/* ===============================
+   SEGURANÇA DE ACESSO (29/12/2026)
+   1) A cada 10 dias o colaborador confirma a identidade de novo na Microsoft
+      (senha + verificação em duas etapas, se ativada no Microsoft 365).
+   2) Aparelho novo (computador/celular) fica aguardando liberação da diretoria.
+      O 1º aparelho de cada pessoa é liberado automaticamente; diretoria não
+      precisa de liberação. Tabela AparelhosAutorizados (pasta operacional).
+=============================== */
+const SEG_REAUTH_DIAS = 10;
+const SEG_APAR_TABELA = 'AparelhosAutorizados';
+function _segEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function segDeviceId() {
+  let id = null;
+  try { id = localStorage.getItem('seg_device_id'); } catch (e) {}
+  if (!id) {
+    id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ('d' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+    try { localStorage.setItem('seg_device_id', id); } catch (e) {}
+  }
+  return id;
+}
+function segDescricaoAparelho() {
+  const ua = navigator.userAgent || '';
+  const so = /Android/i.test(ua) ? 'Android' : /iPhone/i.test(ua) ? 'iPhone' : /iPad/i.test(ua) ? 'iPad' : /Windows/i.test(ua) ? 'Windows' : /Mac OS/i.test(ua) ? 'Mac' : /Linux/i.test(ua) ? 'Linux' : 'Outro';
+  const nav = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Navegador';
+  const tipo = /Mobi|Android|iPhone/i.test(ua) ? 'celular' : /iPad|Tablet/i.test(ua) ? 'tablet' : 'computador';
+  return `${tipo} ${so} · ${nav}`;
+}
+function _segModal(html) {
+  let ov = document.getElementById('seg-modal');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'seg-modal';
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(20,30,25,.72);z-index:10080;display:flex;align-items:center;justify-content:center;padding:14px';
+    document.body.appendChild(ov);
+  }
+  ov.innerHTML = `<div style="background:var(--card-bg,#fff);border-radius:16px;width:100%;max-width:440px;box-shadow:0 14px 50px rgba(0,0,0,.35);padding:22px">${html}</div>`;
+}
+function _segFecharModal() { const o = document.getElementById('seg-modal'); if (o) o.remove(); }
+
+/* -- 1) Reconfirmação a cada 10 dias -- */
+function _segReauthKey(email) { return 'seg_reauth_' + String(email || '').toLowerCase(); }
+// Momento da última vez que a pessoa digitou a senha na Microsoft neste aparelho.
+function segUltimaAutenticacao(result) {
+  const claims = (result && (result.idTokenClaims || (result.account && result.account.idTokenClaims))) || {};
+  const email = result && result.account && result.account.username;
+  let local = 0;
+  try { local = +localStorage.getItem(_segReauthKey(email)) || 0; } catch (e) {}
+  const auth = claims.auth_time ? claims.auth_time * 1000 : 0;
+  const t = Math.max(auth, local);
+  if (!t) { try { localStorage.setItem(_segReauthKey(email), String(Date.now())); } catch (e) {} return Date.now(); }
+  return t;
+}
+function segPrecisaReconfirmar(result) {
+  return (Date.now() - segUltimaAutenticacao(result)) > SEG_REAUTH_DIAS * 864e5;
+}
+function segPedirReconfirmacao(account) {
+  window._segContaReauth = account;
+  _segModal(`<div style="font-size:2rem;line-height:1">🔐</div>
+    <div style="font-size:1.1rem;font-weight:800;margin:8px 0 4px">Confirme sua identidade</div>
+    <div style="font-size:.84rem;color:var(--text-muted)">Por segurança, a cada ${SEG_REAUTH_DIAS} dias o APP pede para você entrar de novo com a sua senha da Microsoft${account && account.username ? ' (<b>' + _segEsc(account.username) + '</b>)' : ''}.</div>
+    <div id="seg-reauth-erro" style="display:none;color:var(--red,#c0392b);font-size:.8rem;margin-top:10px"></div>
+    <button class="btn-primary" style="width:100%;margin-top:16px;padding:11px" onclick="segReconfirmar()">Entrar com a Microsoft</button>
+    <button class="btn-secondary" style="width:100%;margin-top:8px;padding:9px" onclick="_segFecharModal()">Agora não</button>`);
+}
+window.segReconfirmar = async function () {
+  const acc = window._segContaReauth || {};
+  const erro = document.getElementById('seg-reauth-erro');
+  try {
+    const r = await window._msalInstance.loginPopup({
+      scopes: ['Files.ReadWrite.All', 'User.Read', 'Sites.ReadWrite.All'],
+      prompt: 'login',
+      loginHint: acc.username || undefined,
+    });
+    if (!r || !r.account) return;
+    if (acc.username && String(r.account.username).toLowerCase() !== String(acc.username).toLowerCase()) {
+      if (erro) { erro.style.display = 'block'; erro.textContent = 'Use a mesma conta: ' + acc.username; }
+      return;
+    }
+    try { localStorage.setItem(_segReauthKey(r.account.username), String(Date.now())); } catch (e) {}
+    _segFecharModal();
+    if (typeof window._buildUserFromMsal === 'function') applyLogin(window._buildUserFromMsal(r.account));
+    if (typeof atualizarStatusConexao === 'function') atualizarStatusConexao();
+    if (typeof syncPending === 'function') syncPending();
+  } catch (e) {
+    const code = e.errorCode || e.name || '';
+    if (erro) {
+      erro.style.display = 'block';
+      erro.textContent = code === 'user_cancelled' ? 'Confirmação cancelada.' : (code === 'popup_window_error' || String(e).includes('popup')) ? 'Popup bloqueado — permita pop-ups para este site e tente de novo.' : 'Não foi possível confirmar: ' + (e.errorMessage || e.message || code);
+    }
+  }
+};
+
+/* -- 2) Liberação de aparelho novo -- */
+async function segAparelhoPortao(user) {
+  const email = String((user && user.email) || '').toLowerCase();
+  if (!email || !navigator.onLine) return 'ok';
+  const dev = segDeviceId();
+  const desc = segDescricaoAparelho();
+  const agora = new Date().toISOString();
+  let res;
+  try { res = await dbLerComEtag(SEG_APAR_TABELA, true); } catch (e) { return 'ok'; }
+  if (!res || !res.sucesso) return 'ok'; // OneDrive fora do ar: não trava o trabalho
+  const lista = Array.isArray(res.lista) ? res.lista : [];
+  const meus = lista.filter(r => String(r.Email || '').toLowerCase() === email);
+  const este = meus.find(r => r.DeviceId === dev);
+  const ehDiretoria = user.profile === 'diretoria';
+  if (este) {
+    if (este.Status === 'bloqueado') return 'bloqueado';
+    if (este.Status === 'autorizado' || ehDiretoria) {
+      const hoje = agora.slice(0, 10);
+      if (String(este.UltimoAcesso || '').slice(0, 10) !== hoje || este.Status !== 'autorizado') {
+        _dbGravarComRetry(SEG_APAR_TABELA, l => {
+          l = Array.isArray(l) ? l : [];
+          const x = l.find(r => r.Id === este.Id);
+          if (x) { x.UltimoAcesso = agora; x.Aparelho = desc; if (ehDiretoria) x.Status = 'autorizado'; }
+          return l;
+        }).catch(() => {});
+      }
+      return 'ok';
+    }
+    return 'pendente';
+  }
+  const status = (ehDiretoria || meus.length === 0) ? 'autorizado' : 'pendente';
+  await _dbGravarComRetry(SEG_APAR_TABELA, l => {
+    l = Array.isArray(l) ? l : [];
+    if (!l.some(r => String(r.Email || '').toLowerCase() === email && r.DeviceId === dev)) {
+      l.push({
+        Id: Date.now(), Created: agora, Email: email, Nome: user.name || '', DeviceId: dev, Aparelho: desc,
+        Status: status, SolicitadoEm: agora, UltimoAcesso: status === 'autorizado' ? agora : '',
+        Observacao: ehDiretoria ? 'Diretoria' : (meus.length === 0 ? 'Primeiro aparelho (liberado automaticamente)' : ''),
+      });
+    }
+    return l;
+  }).catch(() => {});
+  return status === 'autorizado' ? 'ok' : 'pendente';
+}
+function segMostrarPendente(user) {
+  window._segUserPendente = user;
+  _segModal(`<div style="font-size:2rem;line-height:1">📱</div>
+    <div style="font-size:1.1rem;font-weight:800;margin:8px 0 4px">Aparelho aguardando liberação</div>
+    <div style="font-size:.84rem;color:var(--text-muted)">Este é um aparelho novo para a sua conta (<b>${_segEsc(segDescricaoAparelho())}</b>). Por segurança, a diretoria precisa liberar o acesso. Avise o gestor e depois toque em <b>Verificar de novo</b>.</div>
+    <button class="btn-primary" style="width:100%;margin-top:16px;padding:11px" onclick="segVerificarDeNovo()">Verificar de novo</button>
+    <button class="btn-secondary" style="width:100%;margin-top:8px;padding:9px" onclick="_segFecharModal();doLogout()">Sair</button>`);
+}
+function segMostrarBloqueado() {
+  _segModal(`<div style="font-size:2rem;line-height:1">⛔</div>
+    <div style="font-size:1.1rem;font-weight:800;margin:8px 0 4px">Acesso bloqueado neste aparelho</div>
+    <div style="font-size:.84rem;color:var(--text-muted)">A diretoria bloqueou o acesso ao APP por este aparelho. Se for engano, fale com o gestor.</div>
+    <button class="btn-primary" style="width:100%;margin-top:16px;padding:11px" onclick="_segFecharModal();doLogout()">Entendi</button>`);
+}
+window.segVerificarDeNovo = async function () {
+  const u = window._segUserPendente; if (!u) return;
+  const st = await segAparelhoPortao(u);
+  if (st === 'ok') { _segFecharModal(); u._segOk = true; applyLogin(u); }
+  else if (st === 'bloqueado') segMostrarBloqueado();
+  else showToast('⏳ Ainda aguardando a liberação da diretoria.');
+};
+
+/* -- Painel da diretoria (Configurações) e sino -- */
+let _segAparCache = null;
+async function segAparCarregar(forcar) {
+  if (_segAparCache && !forcar) return _segAparCache;
+  try { _segAparCache = await dbLer(SEG_APAR_TABELA); } catch (e) { _segAparCache = []; }
+  if (!Array.isArray(_segAparCache)) _segAparCache = [];
+  return _segAparCache;
+}
+async function segItensSino() {
+  if (typeof currentProfile === 'undefined' || currentProfile !== 'diretoria') return [];
+  const l = await segAparCarregar(true);
+  return l.filter(r => r.Status === 'pendente').map(r => ({
+    icone: '📱', titulo: 'Aparelho novo aguardando liberação',
+    subtitulo: (r.Nome || r.Email) + ' — ' + (r.Aparelho || ''), _q: '',
+    acao: () => navigate('config'),
+  }));
+}
+window.segAparDecidir = async function (id, status) {
+  const quem = (window._currentUser && window._currentUser.name) || '';
+  const agora = new Date().toISOString();
+  try {
+    await _dbGravarComRetry(SEG_APAR_TABELA, l => {
+      l = Array.isArray(l) ? l : [];
+      const x = l.find(r => String(r.Id) === String(id));
+      if (x) { x.Status = status; x.DecididoEm = agora; x.DecididoPor = quem; }
+      return l;
+    });
+    showToast(status === 'autorizado' ? '✅ Aparelho liberado.' : '⛔ Aparelho bloqueado.');
+  } catch (e) { showToast('❌ Não foi possível salvar agora. Tente de novo.'); }
+  segAparRenderizarConfig(true);
+  if (typeof atualizarBadgeNotificacoes === 'function') atualizarBadgeNotificacoes();
+};
+async function segAparRenderizarConfig(forcar) {
+  const el = document.getElementById('cfg-seg-aparelhos'); if (!el) return;
+  const l = await segAparCarregar(forcar !== false);
+  if (!l.length) { el.innerHTML = '<div style="color:var(--text-muted);font-size:.85rem;padding:8px">Nenhum aparelho registrado ainda. Eles aparecem aqui conforme cada pessoa entra no APP.</div>'; return; }
+  const ord = { pendente: 0, autorizado: 1, bloqueado: 2 };
+  const rows = l.slice().sort((a, b) => (ord[a.Status] - ord[b.Status]) || String(a.Nome).localeCompare(String(b.Nome)));
+  const dt = s => s ? new Date(s).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+  const pill = s => s === 'pendente' ? '<span style="background:#fdf1d8;color:#93620a;padding:2px 8px;border-radius:10px;font-size:.72rem;font-weight:700">Aguardando</span>'
+    : s === 'autorizado' ? '<span style="background:#e7f4e4;color:#2f7a25;padding:2px 8px;border-radius:10px;font-size:.72rem;font-weight:700">Liberado</span>'
+    : '<span style="background:#fbe3df;color:#a12d1d;padding:2px 8px;border-radius:10px;font-size:.72rem;font-weight:700">Bloqueado</span>';
+  const btn = (id, st, t, cor) => `<button class="btn-secondary" style="padding:5px 10px;font-size:.75rem;${cor ? 'color:' + cor : ''}" onclick="segAparDecidir('${_segEsc(id)}','${st}')">${t}</button>`;
+  el.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px">${rows.map(r => `
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;border:1px solid var(--border);border-radius:10px;padding:9px 11px">
+      <div style="min-width:0;flex:1 1 240px"><div style="font-weight:700;font-size:.85rem">${_segEsc(r.Nome || r.Email)} ${pill(r.Status)}</div>
+        <div style="font-size:.75rem;color:var(--text-muted)">${_segEsc(r.Aparelho || '')} · pedido ${dt(r.SolicitadoEm)} · último acesso ${dt(r.UltimoAcesso)}${r.DecididoPor ? ' · por ' + _segEsc(r.DecididoPor) : ''}${r.Observacao ? ' · ' + _segEsc(r.Observacao) : ''}</div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${r.Status !== 'autorizado' ? btn(r.Id, 'autorizado', r.Status === 'bloqueado' ? 'Reativar' : 'Liberar') : ''}${r.Status !== 'bloqueado' ? btn(r.Id, 'bloqueado', 'Bloquear', '#a12d1d') : ''}</div>
+    </div>`).join('')}</div>`;
+}
+async function segAvisarNoLogin() {
+  if (typeof currentProfile === 'undefined' || currentProfile !== 'diretoria') return;
+  const l = await segAparCarregar(true);
+  const p = l.filter(r => r.Status === 'pendente');
+  if (p.length) _notifMostrarCard('📱 Aparelho novo aguardando liberação', p.map(r => (r.Nome || r.Email).split(' ')[0] + ' (' + (r.Aparelho || '') + ')').join(' · ') + ' — libere em Configurações.', 'config');
+}
+
 async function acessosRenderizarConfig() {
   const el = document.getElementById('cfg-acessos-lista'); if (!el) return;
   await acessosCarregar(true);
@@ -35402,6 +35618,7 @@ function pageConfig() {
 
   setTimeout(() => acessosRenderizarConfig(), 150);
   setTimeout(() => cadEqRenderizarConfig(), 200);
+  setTimeout(() => segAparRenderizarConfig(), 250);
   return `
   <div class="page-header"><h1>Configurações</h1></div>
 
@@ -35409,6 +35626,12 @@ function pageConfig() {
     <div class="card-title" style="font-size:.88rem;font-weight:700;margin-bottom:4px">🎂 Cadastro da Equipe</div>
     <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px">Nome completo, função, nascimento, e-mail corporativo e telefone de todos — diretoria inclusive. Só a diretoria vê. Os aniversários aparecem no sino e num aviso ao entrar.</p>
     <div id="cfg-cadeq-lista"><div style="color:var(--text-muted);font-size:.85rem;padding:12px">Carregando...</div></div>
+  </div>` : ''}
+
+  ${currentProfile === 'diretoria' ? `<div class="card" style="margin-bottom:24px;border-left:4px solid #3F261F">
+    <div class="card-title" style="font-size:.88rem;font-weight:700;margin-bottom:4px">🔐 Aparelhos com acesso ao APP</div>
+    <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px">Cada computador ou celular novo de um colaborador fica aguardando liberação aqui (o primeiro aparelho de cada pessoa é liberado automaticamente). Bloqueie o que não reconhecer. Além disso, a cada 10 dias todos confirmam a senha da Microsoft de novo.</p>
+    <div id="cfg-seg-aparelhos"><div style="color:var(--text-muted);font-size:.85rem;padding:12px">Carregando...</div></div>
   </div>` : ''}
 
   <div class="card" style="margin-bottom:24px;border-left:4px solid var(--brand-green,#7cc576)">
@@ -35822,6 +36045,15 @@ function applyLogin(user) {
       if (c) inst.setActiveAccount(c);
     }
   } catch (e) {}
+  // Liberação de aparelho novo (segurança de acesso 29/12/2026)
+  if (user && !user._segOk && user.tipo === 'microsoft' && navigator.onLine && typeof segAparelhoPortao === 'function') {
+    segAparelhoPortao(user).then(st => {
+      if (st === 'ok') { user._segOk = true; applyLogin(user); }
+      else if (st === 'bloqueado') segMostrarBloqueado();
+      else segMostrarPendente(user);
+    }).catch(() => { user._segOk = true; applyLogin(user); });
+    return;
+  }
   let feito = false;
   const seguir = () => { if (feito) return; feito = true; _applyLoginInterno(user); };
   Promise.race([carregarDadosProtegidos(user), new Promise(r => setTimeout(r, 15000))]).then(seguir, seguir);
@@ -35831,6 +36063,7 @@ function _applyLoginInterno(user) {
   setTimeout(() => atualizarBadgeNotificacoes(), 2000);
   setTimeout(() => acessosCarregar(), 500);
   setTimeout(() => { try { cadEqAvisarNoLogin(); } catch (e) {} }, 4000);
+  setTimeout(() => { try { segAvisarNoLogin(); } catch (e) {} }, 5000);
   setTimeout(() => { try { boasVindasVerificar(user); } catch (e) {} }, 1500);
   window._currentUser = user;
   currentProfile = user.profile;
@@ -72417,6 +72650,7 @@ async function atualizarBadgeNotificacoes() {
     let _pessoaisDir = [];
     try { _pessoaisDir = await _notifItensPessoais(); } catch (e) {}
     try { _pessoaisDir = _pessoaisDir.concat(await cadEqItensSino()); } catch (e) {}
+    try { _pessoaisDir = _pessoaisDir.concat(await segItensSino()); } catch (e) {}
     window._notifItens = _pessoaisDir.slice();
     contasPagarAprovacao.forEach(r => window._notifItens.push({
       icone: '💰', titulo: 'Conta a pagar aguardando aprovação',
@@ -74785,6 +75019,7 @@ function initMsal() {
     return { name, initials, profile, role: roleMap[profile], password: null, tipo: 'microsoft', email };
   }
 
+  window._buildUserFromMsal = buildUserFromMsal;
   /* Expor função globalmente para o botão HTML */
   window.doMicrosoftLogin = async function() {
     // Aguardar initialize() completar antes de qualquer interação
@@ -74812,6 +75047,7 @@ function initMsal() {
       });
       _msalReleaseLock();
       if (result && result.account) {
+        if (typeof segPrecisaReconfirmar === 'function' && segPrecisaReconfirmar(result)) { segPedirReconfirmacao(result.account); return; }
         applyLogin(buildUserFromMsal(result.account));
         if (typeof atualizarStatusConexao === 'function') atualizarStatusConexao();
         // Login concluído: tentar sincronizar agora qualquer registro que ficou
