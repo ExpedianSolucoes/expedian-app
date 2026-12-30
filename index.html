@@ -2298,7 +2298,7 @@ function aprAlternarAtividade(idAtual, ativ, marcado, el) {
   if (marcado) sel.push(ativ);
   const ordem = a => { const i = APR_ATIVIDADES_ATIVAS.indexOf(a); return i < 0 ? -1 : i; };
   sel.sort((a, b) => ordem(a) - ordem(b));
-  const campos = ['apr_empreend_', 'apr_data_', 'apr_hora_ini_', 'apr_hora_fim_', 'apr_resp_'];
+  const campos = ['apr_cliente_', 'apr_empreend_', 'apr_data_', 'apr_hora_ini_', 'apr_hora_fim_', 'apr_resp_'];
   const vals = {};
   campos.forEach(c => { const el = document.getElementById(c + idAtual); if (el) vals[c] = el.value; });
   if (idAtual !== 'NOVA') {
@@ -2652,6 +2652,7 @@ function renderAPRForm(id) {
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
       <div class="form-group"><label>Código</label><input value="${d.codigo}" readonly style="background:#f8faf9"></div>
       <div class="form-group"><label>Versão</label><input value="01" readonly style="background:#f8faf9"></div>
+      <div class="form-group"><label>Cliente</label><input id="apr_cliente_${id}" list="apr_clientes_lista" placeholder="Escolha o cliente"><datalist id="apr_clientes_lista">${APR_CLIENTES.map(c => `<option value="${c}">`).join('')}</datalist></div>
       <div class="form-group"><label>Empreendimento</label><input id="apr_empreend_${id}" placeholder="Nome do empreendimento / obra"></div>
       <div class="form-group"><label>Nº APR</label><input id="apr_numero_${id}" value="Gerado automaticamente ao salvar" readonly style="background:#f8faf9;color:var(--text-muted);font-style:italic"></div>
       <div class="form-group"><label>Data da Atividade</label><input type="date" id="apr_data_${id}"></div>
@@ -36064,6 +36065,8 @@ function _applyLoginInterno(user) {
   setTimeout(() => acessosCarregar(), 500);
   setTimeout(() => { try { cadEqAvisarNoLogin(); } catch (e) {} }, 4000);
   setTimeout(() => { try { segAvisarNoLogin(); } catch (e) {} }, 5000);
+  setTimeout(() => { try { cvArquivarPendentes(); } catch (e) {} }, 12000);
+  setTimeout(() => { try { aprArquivarPendentes(); } catch (e) {} }, 20000);
   setTimeout(() => { try { boasVindasVerificar(user); } catch (e) {} }, 1500);
   window._currentUser = user;
   currentProfile = user.profile;
@@ -73103,7 +73106,20 @@ async function salvarChecklistVeicular() {
     const base  = 'ChecklistVeicular_' + dados.numero + '_' + tipo + '_' + modo + '_' + placa + '_' + cond + '_' + dt;
 
     const blobHtml = new Blob([html], { type: 'text/html; charset=utf-8' });
-    const urlHtml  = await uploadParaOneDrive(blobHtml, OD_FOLDERS.checklistsVeicular, base + '.html');
+    const upHtml   = await uploadParaOneDrive(blobHtml, OD_FOLDERS.checklistsVeicular, base + '.html', { retornarNome: true });
+    const urlHtml  = upHtml ? (upHtml.url || true) : false;
+    // Cópia na pasta do veículo (Operação › Frota › EXP-VEI-xx › 04 - Manutenção, Vistorias e Checklists)
+    if (upHtml && upHtml.id) {
+      setProgresso(70, 'Arquivando na pasta do veículo...', '🚗');
+      const hojeISO = new Date().toISOString().slice(0, 10);
+      const arquivou = await cvArquivarNaPastaVeiculo(upHtml.driveId, upHtml.id, upHtml.nome || (base + '.html'), dados.placa, hojeISO);
+      if (novoReg && novoReg.Id) {
+        dbAtualizar('ChecklistVeicular', novoReg.Id, {
+          ArquivoHtmlId: upHtml.id, ArquivoHtmlDriveId: upHtml.driveId, ArquivoHtmlNome: upHtml.nome || (base + '.html'),
+          ArquivadoVeiculo: !!arquivou, ArquivadoVeiculoEm: arquivou ? new Date().toISOString() : '',
+        }).catch(() => {});
+      }
+    }
 
     setProgresso(80, 'Sincronizando metadados...', '📋');
     const dadosSemFotos = { ...dados, fotos: undefined };
@@ -73463,6 +73479,7 @@ function coletarDadosAPRForm(id) {
 
   // Cabeçalho
   const dados = {
+    cliente: g('apr_cliente_' + id),
     empreendimento: g('apr_empreend_' + id),
     data: g('apr_data_' + id),
     horaIni: g('apr_hora_ini_' + id),
@@ -73703,6 +73720,7 @@ async function aprReabrirRascunho(id) {
   setTimeout(() => {
     const d = window._aprFormData || {};
     const s = (elId, val) => { const el = document.getElementById(elId); if(el && val) el.value = val; };
+    s('apr_cliente_' + tipoId, d.cliente);
     s('apr_empreend_' + tipoId, d.empreendimento);
     s('apr_data_' + tipoId, d.data);
     s('apr_hora_ini_' + tipoId, d.horaIni);
@@ -75320,6 +75338,131 @@ async function _odDestinoParaMover(token, pastaBaseDestino) {
   const raiz = await _resolverRaizPara(pastaBaseDestino, false, token);
   if (!raiz) return null;
   return await garantirPastaOneDrive(token, raiz.driveId, raiz.itemId, pastaBaseDestino);
+}
+
+
+/* -- Checklist Veicular → pasta do veículo (pedido Tiago 30/12/2026) --
+   Cada checklist (HTML com fotos) é copiado para
+   "01 - EXPEDIAN › 04 - Operação › 01 - Frota e Veículos › 01 - Veículos Próprios ›
+    EXP-VEI-xx - <veículo> - <placa> › 04 - Manutenção, Vistorias e Checklists ›
+    Checklists APP › Ano AAAA › MM - Mês AAAA".
+   A pasta do veículo é achada pela PLACA no nome da pasta. Quem não tem acesso
+   à pasta da Operação (colaborador) continua salvando só na pasta do APP; o
+   registro fica pendente e é copiado quando a diretoria abrir o APP. */
+const OD_FROTA_VEICULOS = '04 - Operação/01 - Frota e Veículos/01 - Veículos Próprios';
+const OD_FROTA_SUB_CHECKLIST = '04 - Manutenção, Vistorias e Checklists/Checklists APP';
+let _odFrotaCache = {};
+function _cvPlacaNorm(p) { return String(p || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+async function _resolverPastaVeiculo(token, placa) {
+  const pn = _cvPlacaNorm(placa);
+  if (!pn) return null;
+  if (_odFrotaCache[pn]) return _odFrotaCache[pn];
+  try {
+    const central = await resolverPastaAppExpedian(token);
+    if (!central) return null;
+    const H = { headers: { 'Authorization': 'Bearer ' + token } };
+    const base = 'https://graph.microsoft.com/v1.0/drives/' + central.driveId + '/items/';
+    const r = await fetch(base + central.itemId + '?$select=id,parentReference', H);
+    if (!r.ok) return null;
+    const raiz = ((await r.json()).parentReference || {}).id; // "01 - EXPEDIAN"
+    if (!raiz) return null;
+    const caminho = OD_FROTA_VEICULOS.split('/').map(encodeURIComponent).join('/');
+    const r2 = await fetch(base + raiz + ':/' + caminho + ':/children?$select=id,name,folder&$top=200', H);
+    if (!r2.ok) return null;
+    const filhos = ((await r2.json()).value || []).filter(x => x.folder);
+    const achou = filhos.find(x => _cvPlacaNorm(x.name).includes(pn));
+    if (!achou) { console.warn('[Frota] Pasta do veículo não encontrada para a placa', placa); return null; }
+    _odFrotaCache[pn] = { driveId: central.driveId, itemId: achou.id, nome: achou.name };
+    return _odFrotaCache[pn];
+  } catch (e) { console.warn('[Frota] Erro ao achar pasta do veículo', e); return null; }
+}
+// Copia o arquivo (driveId/itemId de origem) para a pasta do veículo. Devolve true se iniciou a cópia.
+async function cvArquivarNaPastaVeiculo(origemDriveId, origemItemId, nomeArquivo, placa, dataISO) {
+  try {
+    if (!origemDriveId || !origemItemId || !placa) return false;
+    const token = await getOneDriveToken();
+    if (!token) return false;
+    const vei = await _resolverPastaVeiculo(token, placa);
+    if (!vei) return false;
+    const destId = await garantirPastaOneDrive(token, vei.driveId, vei.itemId, OD_FROTA_SUB_CHECKLIST + '/' + _odSubAnoMes(dataISO));
+    if (!destId) return false;
+    const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + origemDriveId + '/items/' + origemItemId + '/copy', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentReference: { driveId: vei.driveId, id: destId }, name: nomeArquivo, '@microsoft.graph.conflictBehavior': 'replace' }),
+    });
+    if (resp.status === 202 || resp.ok) return true;
+    console.warn('[Frota] Falha ao copiar checklist para a pasta do veículo', resp.status);
+    return false;
+  } catch (e) { console.warn('[Frota] Erro ao arquivar checklist', e); return false; }
+}
+// Diretoria: copia os checklists que colaboradores salvaram e ainda não foram para a pasta do veículo.
+async function cvArquivarPendentes() {
+  if (typeof currentProfile === 'undefined' || currentProfile !== 'diretoria' || !navigator.onLine) return;
+  let lista;
+  try { lista = await dbLer('ChecklistVeicular'); } catch (e) { return; }
+  const pend = (lista || []).filter(r => r && r.ArquivoHtmlId && r.ArquivoHtmlDriveId && !r.ArquivadoVeiculo).slice(-30);
+  let n = 0;
+  for (const r of pend) {
+    const ok = await cvArquivarNaPastaVeiculo(r.ArquivoHtmlDriveId, r.ArquivoHtmlId, r.ArquivoHtmlNome || ('Checklist_' + (r.numero || r.Id) + '.html'), r.placa, (r.Created || '').slice(0, 10));
+    if (ok) { n++; try { await dbAtualizar('ChecklistVeicular', r.Id, { ArquivadoVeiculo: true, ArquivadoVeiculoEm: new Date().toISOString() }); } catch (e) {} }
+  }
+  if (n) console.log('[Frota] Checklists arquivados nas pastas dos veículos:', n);
+}
+
+
+/* -- APR → pasta do SST por cliente (pedido Tiago 30/12/2026) --
+   "01 - EXPEDIAN › 03 - RH e SST › 09 - APR e Registros de Campo › <Cliente> ›
+    Ano AAAA › MM - Mês AAAA". Quem não tem acesso (colaborador) salva só na
+   pasta do APP; a diretoria copia as pendentes ao abrir o APP. */
+const APR_CLIENTES = ['Energisa Rondônia', 'Energisa Transmissora', 'Nova 364', 'Jirau Energia', 'Santo Antônio Energia', 'Porto Velho Shopping', 'Expedian (interno)'];
+const OD_SST_APR = '03 - RH e SST/09 - APR e Registros de Campo';
+let _odRaiz01Cache = null;
+async function _odResolverRaiz01Expedian(token) {
+  if (_odRaiz01Cache) return _odRaiz01Cache;
+  const central = await resolverPastaAppExpedian(token);
+  if (!central) return null;
+  try {
+    const r = await fetch('https://graph.microsoft.com/v1.0/drives/' + central.driveId + '/items/' + central.itemId + '?$select=id,parentReference', { headers: { 'Authorization': 'Bearer ' + token } });
+    if (!r.ok) return null;
+    const id = ((await r.json()).parentReference || {}).id;
+    if (!id) return null;
+    _odRaiz01Cache = { driveId: central.driveId, itemId: id };
+    return _odRaiz01Cache;
+  } catch (e) { return null; }
+}
+function _aprPastaCliente(c) {
+  const t = String(c || '').trim().replace(/[\\/:*?"<>|]/g, '-');
+  return t || 'Sem cliente informado';
+}
+async function aprArquivarNaPastaSST(origemDriveId, origemItemId, nomeArquivo, cliente, dataISO) {
+  try {
+    if (!origemDriveId || !origemItemId) return false;
+    const token = await getOneDriveToken();
+    if (!token) return false;
+    const raiz = await _odResolverRaiz01Expedian(token);
+    if (!raiz) return false;
+    const destId = await garantirPastaOneDrive(token, raiz.driveId, raiz.itemId, OD_SST_APR + '/' + _aprPastaCliente(cliente) + '/' + _odSubAnoMes(dataISO));
+    if (!destId) return false;
+    const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + origemDriveId + '/items/' + origemItemId + '/copy', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentReference: { driveId: raiz.driveId, id: destId }, name: nomeArquivo, '@microsoft.graph.conflictBehavior': 'replace' }),
+    });
+    return resp.status === 202 || resp.ok;
+  } catch (e) { console.warn('[APR] Erro ao arquivar no SST', e); return false; }
+}
+async function aprArquivarPendentes() {
+  if (typeof currentProfile === 'undefined' || currentProfile !== 'diretoria' || !navigator.onLine) return;
+  let lista;
+  try { lista = await dbLer('APRs'); } catch (e) { return; }
+  const pend = (lista || []).filter(r => r && r.ArquivoId && r.ArquivoDriveId && !r.ArquivadoSST).slice(-30);
+  for (const r of pend) {
+    let d = {};
+    try { d = JSON.parse(r.DadosFormulario || '{}'); } catch (e) {}
+    const ok = await aprArquivarNaPastaSST(r.ArquivoDriveId, r.ArquivoId, r.documentoNome || ('APR-' + r.NumeroAPR + '.html'), d.cliente, d.data || String(r.Data || '').slice(0, 10));
+    if (ok) { try { await dbAtualizar('APRs', r.Id, { ArquivadoSST: true, ArquivadoSSTEm: new Date().toISOString() }); } catch (e) {} }
+  }
 }
 
 /* -- Conferido → Movimento Mensal (pedido Tiago 18/12/2026: "depois que
@@ -83232,7 +83375,7 @@ async function gerarPDFapr(id, tipoAPR, opts) {
     <div class="section" style="margin-bottom:10px">
       <div class="section-title">1. Identificação</div>
       <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:0">
-        <div class="field"><div class="field-label">Empreendimento</div><div class="field-value">${empreend}</div></div>
+        <div class="field"><div class="field-label">Cliente / Empreendimento</div><div class="field-value">${d.cliente ? d.cliente + ' — ' : ''}${empreend}</div></div>
         <div class="field"><div class="field-label">Nº APR</div><div class="field-value" style="color:#2d8c5a;font-weight:700">APR-${id}</div></div>
         <div class="field"><div class="field-label">Data</div><div class="field-value">${dataAtiv}</div></div>
         <div class="field"><div class="field-label">Hora Início</div><div class="field-value">${horaIni}</div></div>
@@ -83299,7 +83442,17 @@ async function gerarPDFapr(id, tipoAPR, opts) {
       const nomeResp = resp.replace(/[^a-zA-Z0-9À-ú]/g, '_').substring(0, 20);
       const nome = `APR-${id}_${nomeResp}_${dataBr}.html`;
       showSyncStatus('Enviando APR (' + (blob.size/1024).toFixed(0) + 'KB) para OneDrive...');
-      const url = await uploadParaOneDrive(blob, OD_FOLDERS.aprs, nome);
+      const up = await uploadParaOneDrive(blob, OD_FOLDERS.aprs, nome, { retornarNome: true });
+      const url = up ? (up.url || true) : false;
+      let arquivouSST = false;
+      if (up && up.id) arquivouSST = await aprArquivarNaPastaSST(up.driveId, up.id, up.nome || nome, d.cliente, d.data);
+      if (up && up.id) {
+        try {
+          const listaA = await dbLer('APRs');
+          const regA = listaA.find(r => r.NumeroAPR === String(id));
+          if (regA) await dbAtualizar('APRs', regA.Id, { ArquivoId: up.id, ArquivoDriveId: up.driveId, documentoNome: up.nome || nome, ArquivadoSST: !!arquivouSST });
+        } catch (e) {}
+      }
       if (url) {
         showSyncStatus('APR sincronizada!', 'ok', 4000);
         showToast('☁️ APR salva no OneDrive!');
