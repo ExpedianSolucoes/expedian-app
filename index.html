@@ -1246,6 +1246,7 @@ const menus = {
       { id: 'chat', icon: '💬', label: 'Chat' },
       { id: 'agenda', icon: '📅', label: 'Agenda' },
       { id: 'solicitacoes', icon: '📝', label: 'Solicitações' },
+      { id: 'integracao', icon: '📘', label: 'Integração e Documentos' },
     ]},
     { group: 'checklist', icon: '⚙️', label: 'Operacional', children: [
       { id: 'apr', icon: '📋', label: 'APRs' },
@@ -1290,6 +1291,7 @@ const menus = {
       { id: 'chat', icon: '💬', label: 'Chat' },
       { id: 'agenda', icon: '📅', label: 'Agenda' },
       { id: 'solicitacoes', icon: '📝', label: 'Solicitações' },
+      { id: 'integracao', icon: '📘', label: 'Integração e Documentos' },
     ]},
     { group: 'checklist', icon: '⚙️', label: 'Operacional', children: [
       { id: 'apr', icon: '📋', label: 'APRs' },
@@ -1322,6 +1324,7 @@ const menus = {
       { id: 'agenda', icon: '📅', label: 'Minha Agenda' },
       { id: 'documentos', icon: '📂', label: 'Documentos' },
       { id: 'solicitacoes', icon: '📝', label: 'Solicitações' },
+      { id: 'integracao', icon: '📘', label: 'Integração e Documentos' },
     ]},
     { group: 'checklist', icon: '⚙️', label: 'Operacional', children: [
       { id: 'apr', icon: '📋', label: 'Emitir APR' },
@@ -1659,6 +1662,7 @@ function renderPage(id) {
     localizacao_equipe: () => pageLocalizacaoEquipe(),
     docs: () => pageGestaoDocumental(),
     documentos: () => pageDocumentos(),
+    integracao: () => pageIntegracao(),
     solicitacoes: () => pageSolicitacoes(),
     minha_area: () => pageMinhaArea(),
     config: () => pageConfig(),
@@ -36066,7 +36070,7 @@ function _applyLoginInterno(user) {
   setTimeout(() => { try { cadEqAvisarNoLogin(); } catch (e) {} }, 4000);
   setTimeout(() => { try { segAvisarNoLogin(); } catch (e) {} }, 5000);
   setTimeout(() => { try { cvArquivarPendentes(); } catch (e) {} }, 12000);
-  setTimeout(() => { try { aprArquivarPendentes(); } catch (e) {} }, 20000);
+  setTimeout(() => { try { aprArquivarPendentes(); } catch (e) {} }, 20000); setTimeout(() => { try { intgArquivarPendentes(); } catch (e) {} }, 26000); setTimeout(() => { try { intgAvisarNoLogin(); } catch (e) {} }, 9000);
   setTimeout(() => { try { boasVindasVerificar(user); } catch (e) {} }, 1500);
   window._currentUser = user;
   currentProfile = user.profile;
@@ -75463,6 +75467,395 @@ async function aprArquivarPendentes() {
     const ok = await aprArquivarNaPastaSST(r.ArquivoDriveId, r.ArquivoId, r.documentoNome || ('APR-' + r.NumeroAPR + '.html'), d.cliente, d.data || String(r.Data || '').slice(0, 10));
     if (ok) { try { await dbAtualizar('APRs', r.Id, { ArquivadoSST: true, ArquivadoSSTEm: new Date().toISOString() }); } catch (e) {} }
   }
+}
+
+
+/* =====================================================================
+   INTEGRAÇÃO E DOCUMENTOS DO SGI (pedido Tiago 30/12/2026)
+   - Colaborador: lê os documentos da sua trilha (Todos + Campo/Escritório)
+     e registra "Li e estou ciente". O aceite fica na tabela
+     IntegracaoCiencias (prova) e gera um comprovante PDF salvo na pasta do
+     APP (Integracao/Comprovantes).
+   - Diretoria: ao abrir o APP, copia os comprovantes pendentes para
+     "01 - EXPEDIAN › 03 - RH e SST › 01 - Colaboradores CLT › <Nome - Cargo> ›
+      08 - Termos e Declarações" (o colaborador não tem acesso a essa pasta).
+   - Catálogo editável (IntegracaoDocs): código, título, revisão, trilha,
+     ativo e caminho no drive. Subir a revisão pede nova ciência de todos.
+   Sem dados sensíveis no código: só códigos e títulos dos documentos do SGI.
+   ===================================================================== */
+const INTG_TRILHAS = ['Todos', 'Campo', 'Escritório'];
+const OD_RH_COLAB = '03 - RH e SST/01 - Colaboradores CLT';
+const OD_RH_SUB_TERMOS = '08 - Termos e Declarações';
+const _INTG_P = '01 - SGI/03 - Procedimentos/';
+const INTG_DOCS_PADRAO = [
+  { Codigo: 'POL-GES-02', Titulo: 'Código de Conduta e Ética Institucional', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: '01 - SGI/01 - Políticas/01 - CÓDIGO DE CONDUTA/CÓDIGO DE CONDUTA EXPEDIAN.pdf' },
+  { Codigo: 'MAN-RH-01', Titulo: 'Manual do Colaborador', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: '01 - SGI/02 - Manuais/MANUAL DO COLABORADOR/MANUAL DO COLABORADOR.pdf' },
+  { Codigo: 'POP-RH-05', Titulo: 'Jornada de Trabalho – Escala 5x2', Rev: '02', Trilha: 'Todos', Ativo: true, Caminho: _INTG_P + '03 - RH/05 - JORNADA DE TRABALHO - ESCALA 5x2/01 - EXP-SGI-POP-RH-05 - JORNADA DE TRABALHO ESCALA 5x2.docx' },
+  { Codigo: 'POP-RH-03', Titulo: 'Uso de Celular e Equipamentos', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: _INTG_P + '03 - RH/03 - USO CELULAR E EQUIPAMENTO/PROCEDIMENTO USO CELULAR E EQUIPAMENTOS.pdf' },
+  { Codigo: 'POP-RH-10', Titulo: 'Uso do E-mail, Drive e Confidencialidade', Rev: '00', Trilha: 'Todos', Ativo: false, Caminho: _INTG_P + '03 - RH/10 - USO DO EMAIL, DRIVE E CONFIDENCIALIDADE/01 - EXP-SGI-POP-RH-10 - USO DO EMAIL, DRIVE E CONFIDENCIALIDADE.docx' },
+  { Codigo: 'POP-OPE-03', Titulo: 'Uso do APP Expedian', Rev: '00', Trilha: 'Todos', Ativo: false, Caminho: _INTG_P + '07 - OPE/03 - USO DO APP EXPEDIAN/01 - EXP-SGI-POP-OPE-03 - USO DO APP EXPEDIAN.docx' },
+  { Codigo: 'POL-RH-01', Titulo: 'Política de Vale-Alimentação', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: '01 - SGI/01 - Políticas/04 - POLITICA VALE ALIMENTAÇÃO/POLITICA VALE ALIMENTAÇÃO.pdf' },
+  { Codigo: 'POL-GES-01', Titulo: 'Política de SSMA', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: '01 - SGI/01 - Políticas/POLITICA SSMA/02 - POLITICA SSMA - REV00 - EXPEDIAN.pdf' },
+  { Codigo: 'POL-FIN-01', Titulo: 'Política de Reembolsos', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: '01 - SGI/01 - Políticas/02 - POLITICAS DE REEMBOLSOS/POLITICA DE REEMBOLSO E ADIANTAMENTO DE DESPESAS.pdf' },
+  { Codigo: 'POP-FIN-02', Titulo: 'Prestação de Contas', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: _INTG_P + '06 - FIN/02 - POP_PREST_CONTAS/POP_FIN_02 - PREST CONTAS CAMPO.pdf' },
+  { Codigo: 'POP-FIN-05', Titulo: 'Gestão e Arquivo de Documentos Financeiros', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: _INTG_P + '06 - FIN/05 - POP_GESTÃO DOCUMENTAL FINANCEIRA/POP_FIN_05_GESTAO_DOCUMENTAL_FINANCEIRA.docx' },
+  { Codigo: 'POP-SST-03', Titulo: 'Investigação de Acidente ou Incidente', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: _INTG_P + '04 - SST/02-  INVESTIGAÇÃO DE ACIDENTE OU INCIDENTE/Investigacao_Acidente_Incidente_EXPEDIAN.pdf' },
+  { Codigo: 'PRG-SST-05', Titulo: 'Programa Bem-Estar', Rev: '00', Trilha: 'Todos', Ativo: true, Caminho: '01 - SGI/04 - Programas e Planos/04 - SST/03 - PROGRAMA BEM-ESTAR/Programa_Bem_Estar_Expedian_2026_Completo.docx' },
+  { Codigo: 'MAN-RH-02', Titulo: 'Regulamento Interno do Colaborador', Rev: '00', Trilha: 'Todos', Ativo: false, Caminho: '01 - SGI/02 - Manuais/REGULAMENTO INTERNO/01 - EXP-SGI-MAN-RH-02 - Regulamento Interno do Colaborador - Rev00.pdf' },
+  { Codigo: 'POP-RH-06', Titulo: 'Plano de Cargos e Salários', Rev: '03', Trilha: 'Todos', Ativo: false, Caminho: _INTG_P + '03 - RH/06 - PLANO DE CARGOS E SALÁRIOS/01 - EXP-SGI-POP-RH-06 - PLANO DE CARGOS E SALARIOS.docx' },
+  { Codigo: 'POP-RH-07', Titulo: 'Prevenção ao Assédio e Canal de Denúncia', Rev: '00', Trilha: 'Todos', Ativo: false, Caminho: _INTG_P + '03 - RH/07 - PREVENÇÃO AO ASSÉDIO E CANAL DE DENÚNCIA/01 - EXP-SGI-POP-RH-07 - PREVENCAO AO ASSEDIO E CANAL DE DENUNCIA.docx' },
+  { Codigo: 'POP-RH-09', Titulo: 'Atuação Fora do Município de Domicílio', Rev: '00', Trilha: 'Todos', Ativo: false, Caminho: _INTG_P + '03 - RH/09 - ATUAÇÃO FORA DO MUNICÍPIO DE DOMICÍLIO/01 - EXP-SGI-POP-RH-09 - ATUACAO FORA DO MUNICIPIO DE DOMICILIO.docx' },
+  { Codigo: 'POP-SST-02', Titulo: 'Análise Preliminar de Risco (APR)', Rev: '00', Trilha: 'Campo', Ativo: true, Caminho: _INTG_P + '04 - SST/01 - POP APR 001/POP_APR_01.pdf' },
+  { Codigo: 'POP-OPE-04', Titulo: 'Uso de Veículos e Checklist Veicular', Rev: '00', Trilha: 'Campo', Ativo: false, Caminho: _INTG_P + '07 - OPE/04 - USO DE VEICULOS E CHECKLIST VEICULAR/01 - EXP-SGI-POP-OPE-04 - USO DE VEICULOS E CHECKLIST VEICULAR.docx' },
+  { Codigo: 'POP-OPE-01', Titulo: 'Manutenção Veicular', Rev: '00', Trilha: 'Campo', Ativo: true, Caminho: '' },
+  { Codigo: 'POP-OPE-02', Titulo: 'Registro Fotográfico – TimestampCam', Rev: '00', Trilha: 'Campo', Ativo: false, Caminho: _INTG_P + '07 - OPE/02 - REGISTRO FOTOGRÁFICO - TIMESTAMP/01 - EXP-SGI-POP-OPE-02 - CONFIGURACAO DO TIMESTAMP.docx' },
+  { Codigo: 'PLN-SST-02', Titulo: 'Plano de Atendimento a Emergências e Remoção em Campo', Rev: '01', Trilha: 'Campo', Ativo: false, Caminho: '01 - SGI/04 - Programas e Planos/04 - SST/02 - PLANO DE ATENDIMENTO A EMERGÊNCIAS/PLANO DE ATENDIMENTO A EMERGENCIA - EXPEDIAN.VERSAO01.pdf' },
+  { Codigo: 'POP-MA-03', Titulo: 'Mobilização de Canteiro', Rev: '00', Trilha: 'Campo', Ativo: true, Caminho: '' },
+  { Codigo: 'POP-MA-02', Titulo: 'Teste de Bombeamento', Rev: '00', Trilha: 'Campo', Ativo: true, Caminho: _INTG_P + '05 - MA/01 - POP_TESTE_DE_BOMBEAMENTO/POP DE TESTE DE BOMBEAMENTO DE POÇO .docx' },
+  { Codigo: 'TER-MA-FAU-01', Titulo: 'Termo – Fauna', Rev: '00', Trilha: 'Campo', Ativo: true, Caminho: '' },
+  { Codigo: 'TRN-MA-02', Titulo: 'Treinamento de Prevenção e Controle da Malária', Rev: '00', Trilha: 'Campo', Ativo: true, Caminho: _INTG_P + '05 - MA/04 - Treinamento Malária/01 - Apresentação - Treinamento Malária.pdf' },
+  { Codigo: 'TRN-MA-01', Titulo: 'Treinamento Cenários Ambientais do PAE', Rev: '00', Trilha: 'Campo', Ativo: true, Caminho: _INTG_P + '05 - MA/03 - Treinamento Cenários Ambientais do PAE/01 - Apresentação - Treinamento Cenários Ambientais do PAE.pdf' },
+  { Codigo: 'POP-FIN-01', Titulo: 'Procedimentos Financeiros', Rev: '00', Trilha: 'Escritório', Ativo: true, Caminho: _INTG_P + '06 - FIN/01 - PROCEDIMENTOS FINANCEIROS/CARTILHA PROCEDIMENTOS FINANCEIROS.pdf' },
+  { Codigo: 'POP-FIN-03', Titulo: 'Contas a Pagar', Rev: '00', Trilha: 'Escritório', Ativo: true, Caminho: _INTG_P + '06 - FIN/03 - POP_CONTAS A PAGAR/POP_FIN_03_CONTAS_PAGAR_RECEBER.pdf' },
+  { Codigo: 'POP-FIN-04', Titulo: 'Ordem de Compras', Rev: '00', Trilha: 'Escritório', Ativo: true, Caminho: '' },
+  { Codigo: 'MAN-COM-01', Titulo: 'Manual da Marca', Rev: '00', Trilha: 'Escritório', Ativo: true, Caminho: '' },
+];
+
+let _intg = { docs: null, ciencias: null, trilhas: null, equipe: null, aba: 'meus', abertos: {} };
+const _intgNorm = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const _intgEsc = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function _intgEhGestao() { return typeof currentProfile !== 'undefined' && (currentProfile === 'diretoria' || currentProfile === 'coordenador'); }
+function _intgEmail() { return String((window._currentUser && window._currentUser.email) || '').toLowerCase(); }
+function _intgNome() {
+  const u = window._currentUser || {};
+  const c = (typeof usuarioCadastroPorEmailOuNome === 'function') ? usuarioCadastroPorEmailOuNome(u.email, u.name) : null;
+  return (c && c.name) || u.name || '';
+}
+function _intgTrilhaPadrao(funcao) {
+  const f = _intgNorm(funcao);
+  if (/administrativ|financeir|recepcion|secretari|comercial/.test(f)) return 'Escritório';
+  return 'Campo';
+}
+async function intgCarregar(forcar) {
+  if (_intg.docs && !forcar) return;
+  let docs = [], cien = [], tri = [], eq = [];
+  try { docs = await dbLer('IntegracaoDocs') || []; } catch (e) {}
+  try { cien = await dbLer('IntegracaoCiencias') || []; } catch (e) {}
+  try { tri = await dbLer('IntegracaoTrilhas') || []; } catch (e) {}
+  try { eq = await dbLer('CadastroEquipe') || []; } catch (e) {}
+  if (!docs.length) {
+    docs = INTG_DOCS_PADRAO.map((d, i) => ({ ...d, Id: 'D' + (i + 1), Link: '' }));
+    if (currentProfile === 'diretoria') { try { await dbSalvar('IntegracaoDocs', docs); } catch (e) {} }
+  }
+  _intg.docs = docs; _intg.ciencias = cien; _intg.trilhas = tri; _intg.equipe = eq;
+}
+function _intgTrilhaDe(email, nome) {
+  const e = String(email || '').toLowerCase();
+  const t = (_intg.trilhas || []).find(x => String(x.Email || '').toLowerCase() === e);
+  if (t && t.Trilha) return t.Trilha;
+  const c = (_intg.equipe || []).find(x => String(x.EmailCorp || '').toLowerCase() === e || _intgNorm(x.Nome) === _intgNorm(nome));
+  return _intgTrilhaPadrao(c && c.Funcao);
+}
+function _intgDocsDaTrilha(trilha) {
+  return (_intg.docs || []).filter(d => d.Ativo && (d.Trilha === 'Todos' || d.Trilha === trilha));
+}
+function _intgStatus(email, doc) {
+  const e = String(email || '').toLowerCase();
+  const lst = (_intg.ciencias || []).filter(c => String(c.Email || '').toLowerCase() === e && c.Codigo === doc.Codigo)
+    .sort((a, b) => String(b.DataHora).localeCompare(String(a.DataHora)));
+  if (!lst.length) return { st: 'pendente' };
+  if (String(lst[0].Rev) === String(doc.Rev)) return { st: 'ciente', reg: lst[0] };
+  return { st: 'nova_rev', reg: lst[0] };
+}
+function _intgDataBR(iso) { try { return new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) { return iso || ''; } }
+
+function pageIntegracao() {
+  setTimeout(() => intgRender(), 50);
+  return `
+  <div class="page-header"><h1>📘 Integração e Documentos</h1><p>Documentos do SGI que se aplicam à sua função. Abra, leia e registre sua ciência.</p></div>
+  <div id="intg-root" style="width:100%"><div class="card"><div style="color:var(--text-muted);font-size:.85rem">Carregando documentos...</div></div></div>`;
+}
+async function intgRender(forcar) {
+  const root = document.getElementById('intg-root');
+  if (!root) return;
+  await intgCarregar(forcar);
+  const abas = _intgEhGestao()
+    ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <button class="${_intg.aba === 'meus' ? 'btn-primary' : 'btn-secondary'}" onclick="_intg.aba='meus';intgRender()">Meus documentos</button>
+        <button class="${_intg.aba === 'equipe' ? 'btn-primary' : 'btn-secondary'}" onclick="_intg.aba='equipe';intgRender()">Painel da equipe</button>
+        <button class="${_intg.aba === 'catalogo' ? 'btn-primary' : 'btn-secondary'}" onclick="_intg.aba='catalogo';intgRender()">Catálogo de documentos</button>
+      </div>` : '';
+  let corpo = '';
+  if (_intg.aba === 'equipe' && _intgEhGestao()) corpo = _intgHtmlEquipe();
+  else if (_intg.aba === 'catalogo' && _intgEhGestao()) corpo = _intgHtmlCatalogo();
+  else corpo = _intgHtmlMeus();
+  root.innerHTML = abas + corpo;
+}
+function _intgHtmlMeus() {
+  const email = _intgEmail(), nome = _intgNome();
+  const trilha = _intgTrilhaDe(email, nome);
+  const docs = _intgDocsDaTrilha(trilha);
+  const sts = docs.map(d => _intgStatus(email, d));
+  const ok = sts.filter(s => s.st === 'ciente').length;
+  const pct = docs.length ? Math.round(ok * 100 / docs.length) : 100;
+  const linhas = docs.map((d, i) => {
+    const s = sts[i];
+    const badge = s.st === 'ciente' ? `<span style="color:#2e7d32;font-weight:600">✅ Ciente em ${_intgDataBR(s.reg.DataHora)}</span>`
+      : s.st === 'nova_rev' ? `<span style="color:#b26a00;font-weight:600">🔄 Nova revisão (${_intgEsc(d.Rev)}) — leia de novo</span>`
+      : `<span style="color:#c62828;font-weight:600">⏳ Pendente</span>`;
+    const temDoc = !!(d.Link || d.Caminho);
+    const aberto = !!_intg.abertos[d.Codigo];
+    const acao = s.st === 'ciente' ? '' : `
+      <label style="display:flex;gap:6px;align-items:center;font-size:.85rem;margin-top:6px;${aberto ? '' : 'opacity:.5'}">
+        <input type="checkbox" id="intg-ck-${_intgEsc(d.Codigo)}" ${aberto ? '' : 'disabled'}> Li e entendi este documento
+      </label>
+      <button class="btn-primary" style="margin-top:6px" ${aberto ? '' : 'disabled'} onclick="intgRegistrarCiencia('${_intgEsc(d.Codigo)}')">Registrar ciência</button>`;
+    return `<div class="card" style="margin-bottom:10px">
+      <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:flex-start">
+        <div style="min-width:220px;flex:1">
+          <div style="font-size:.75rem;color:var(--text-muted)">EXP-SGI-${_intgEsc(d.Codigo)} · Rev. ${_intgEsc(d.Rev)} · ${_intgEsc(d.Trilha)}</div>
+          <div style="font-weight:600;margin:2px 0 4px">${_intgEsc(d.Titulo)}</div>
+          ${badge}
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:flex-end">
+          <button class="btn-secondary" ${temDoc ? '' : 'disabled title="Documento ainda não disponibilizado pela diretoria"'} onclick="intgAbrirDoc('${_intgEsc(d.Codigo)}')">📄 Abrir documento</button>
+          ${temDoc ? '' : '<div style="font-size:.72rem;color:var(--text-muted);margin-top:4px">A diretoria vai disponibilizar o arquivo.</div>'}
+        </div>
+      </div>${acao}
+    </div>`;
+  }).join('');
+  return `
+    <div class="kpi-grid" style="margin-bottom:12px">
+      <div class="kpi-card green"><div class="kpi-label">Concluído</div><div class="kpi-value">${pct}%</div></div>
+      <div class="kpi-card"><div class="kpi-label">Documentos da sua trilha</div><div class="kpi-value">${docs.length}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Pendentes</div><div class="kpi-value">${docs.length - ok}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Sua trilha</div><div class="kpi-value" style="font-size:1.1rem">Todos + ${_intgEsc(trilha)}</div></div>
+    </div>
+    <div style="font-size:.82rem;color:var(--text-muted);margin-bottom:10px">Ao registrar a ciência, você declara que leu, entendeu e vai cumprir o documento. O registro fica com seu nome, data, hora e aparelho, e o comprovante vai para a sua pasta no RH.</div>
+    ${linhas || '<div class="card">Nenhum documento para a sua trilha no momento.</div>'}`;
+}
+async function _intgResolverLink(doc) {
+  if (doc.Link) return doc.Link;
+  if (!doc.Caminho) return '';
+  try {
+    const token = await getOneDriveToken();
+    const raiz = token ? await _odResolverRaiz01Expedian(token) : null;
+    if (!raiz) return '';
+    const caminho = doc.Caminho.split('/').map(encodeURIComponent).join('/');
+    const r = await fetch('https://graph.microsoft.com/v1.0/drives/' + raiz.driveId + '/items/' + raiz.itemId + ':/' + caminho + '?$select=id,webUrl', { headers: { 'Authorization': 'Bearer ' + token } });
+    if (!r.ok) return '';
+    return (await r.json()).webUrl || '';
+  } catch (e) { return ''; }
+}
+async function intgAbrirDoc(codigo) {
+  const d = (_intg.docs || []).find(x => x.Codigo === codigo);
+  if (!d) return;
+  const w = window.open('', '_blank');
+  const url = await _intgResolverLink(d);
+  if (!url) {
+    if (w) w.close();
+    showToast('⚠️ Não foi possível abrir este documento. Peça à diretoria para gerar o link de leitura em Integração › Catálogo.');
+    return;
+  }
+  if (w) w.location = url; else window.open(url, '_blank');
+  _intg.abertos[codigo] = true;
+  intgRender();
+}
+async function _intgGerarComprovantePDF(reg) {
+  await _garantirJsPDF();
+  const doc = new window.jspdf.jsPDF({ unit: 'cm', format: 'a4' });
+  const pageW = 21.0, pageH = 29.7, ML = 1.6;
+  _pdfCabecalhoRodape(doc, pageW, pageH, 'TERMO DE CIÊNCIA DE DOCUMENTO DO SGI', 'Integração de colaboradores · EXP-SGI-PRG-RH-01');
+  let y = 2.6;
+  doc.setTextColor(0, 0, 0);
+  const linha = (rot, val) => {
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text(rot, ML, y);
+    doc.setFont('helvetica', 'normal'); doc.text(doc.splitTextToSize(String(val || '—'), pageW - ML - 6.2), ML + 4.4, y);
+    y += 0.75;
+  };
+  linha('Colaborador:', reg.Nome);
+  linha('E-mail:', reg.Email);
+  linha('Função:', reg.Funcao);
+  linha('Documento:', 'EXP-SGI-' + reg.Codigo + ' – ' + reg.Titulo);
+  linha('Revisão:', reg.Rev);
+  linha('Data e hora:', _intgDataBR(reg.DataHora));
+  linha('Aparelho:', reg.Dispositivo);
+  y += 0.4;
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5);
+  const txt = 'Declaro que li e entendi o documento acima, na revisão indicada, que tive a oportunidade de tirar minhas dúvidas e que me comprometo a cumpri-lo. Estou ciente de que o descumprimento pode resultar nas medidas previstas no Código de Conduta, no Manual do Colaborador e no Regulamento Interno da EXPEDIAN.';
+  const ls = doc.splitTextToSize(txt, pageW - 2 * ML);
+  doc.text(ls, ML, y); y += ls.length * 0.55 + 0.6;
+  doc.setFontSize(9); doc.setTextColor(90, 90, 90);
+  doc.text(doc.splitTextToSize('Ciência registrada eletronicamente no APP Expedian, com login Microsoft corporativo do colaborador. Registro nº ' + reg.Id + '.', pageW - 2 * ML), ML, y);
+  return doc.output('blob');
+}
+async function intgRegistrarCiencia(codigo) {
+  const d = (_intg.docs || []).find(x => x.Codigo === codigo);
+  if (!d) return;
+  const ck = document.getElementById('intg-ck-' + codigo);
+  if (!ck || !ck.checked) { showToast('⚠️ Marque "Li e entendi este documento" antes de registrar.'); return; }
+  const email = _intgEmail(), nome = _intgNome();
+  if (!email) { showToast('⚠️ Sessão sem e-mail identificado. Entre com sua conta Microsoft.'); return; }
+  const cad = (_intg.equipe || []).find(x => String(x.EmailCorp || '').toLowerCase() === email || _intgNorm(x.Nome) === _intgNorm(nome)) || {};
+  const reg = {
+    Id: Date.now(), Email: email, Nome: cad.Nome || nome, Funcao: cad.Funcao || '',
+    Codigo: d.Codigo, Titulo: d.Titulo, Rev: d.Rev, Trilha: d.Trilha,
+    DataHora: new Date().toISOString(), Dispositivo: (navigator.userAgent || '').slice(0, 180),
+  };
+  showToast('Registrando ciência...');
+  try {
+    const blob = await _intgGerarComprovantePDF(reg);
+    const nomeArq = 'Ciencia EXP-SGI-' + d.Codigo + ' Rev' + d.Rev + ' - ' + (reg.Nome || email).replace(/[\\/:*?"<>|]/g, '-') + ' - ' + reg.DataHora.slice(0, 10) + '.pdf';
+    const up = await uploadParaOneDrive(blob, 'Integracao/Comprovantes', nomeArq, { retornarNome: true, conflictBehavior: 'rename' });
+    if (up && up.id) { reg.ArquivoId = up.id; reg.ArquivoDriveId = up.driveId; reg.ArquivoNome = up.nome; }
+  } catch (e) { console.warn('[Integração] comprovante não gerado', e); }
+  const novo = await dbInserir('IntegracaoCiencias', reg);
+  if (!novo) { showToast('❌ Não foi possível registrar agora. Verifique a conexão e tente de novo.'); return; }
+  (_intg.ciencias = _intg.ciencias || []).push(novo);
+  showToast('✅ Ciência registrada: ' + d.Titulo);
+  intgRender();
+}
+
+/* -- Painel da equipe (diretoria/coordenação) -- */
+function _intgEquipeLista() {
+  return (_intg.equipe || []).filter(c => c.Ativo !== false && /@expediansolucoes\.com\.br$/i.test(String(c.EmailCorp || '')))
+    .filter(c => !/diretor|s[oó]ci[oa]|gestor geral/i.test(String(c.Funcao || '')));
+}
+function _intgHtmlEquipe() {
+  const lista = _intgEquipeLista();
+  const linhas = lista.map(c => {
+    const email = String(c.EmailCorp).toLowerCase();
+    const trilha = _intgTrilhaDe(email, c.Nome);
+    const docs = _intgDocsDaTrilha(trilha);
+    const pend = docs.filter(d => _intgStatus(email, d).st !== 'ciente');
+    const pct = docs.length ? Math.round((docs.length - pend.length) * 100 / docs.length) : 100;
+    const opts = ['Campo', 'Escritório'].map(t => `<option ${t === trilha ? 'selected' : ''}>${t}</option>`).join('');
+    return `<tr>
+      <td><b>${_intgEsc(c.Nome)}</b><div style="font-size:.75rem;color:var(--text-muted)">${_intgEsc(c.Funcao || '')}</div></td>
+      <td><select onchange="intgSalvarTrilha('${_intgEsc(email)}', this.value)">${opts}</select></td>
+      <td style="text-align:center"><b style="color:${pct === 100 ? '#2e7d32' : (pct >= 50 ? '#b26a00' : '#c62828')}">${pct}%</b></td>
+      <td style="font-size:.8rem">${pend.length ? pend.map(d => _intgEsc(d.Codigo)).join(', ') : '<span style="color:#2e7d32">Tudo em dia</span>'}</td>
+    </tr>`;
+  }).join('');
+  const pendArq = (_intg.ciencias || []).filter(r => r.ArquivoId && !r.ArquivadoRH).length;
+  return `<div class="card">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+      <div style="font-size:.85rem;color:var(--text-muted)">Comprovantes aguardando ir para a pasta do colaborador no RH: <b>${pendArq}</b></div>
+      <button class="btn-secondary" onclick="intgArquivarPendentes(true)">📁 Arquivar comprovantes agora</button>
+    </div>
+    <div style="overflow-x:auto"><table class="data-table data-table-compact" style="width:100%">
+      <thead><tr><th>Colaborador</th><th>Trilha</th><th>Concluído</th><th>Pendentes</th></tr></thead>
+      <tbody>${linhas || '<tr><td colspan="4">Nenhum colaborador no cadastro.</td></tr>'}</tbody>
+    </table></div></div>`;
+}
+async function intgSalvarTrilha(email, trilha) {
+  const lst = (_intg.trilhas || []).filter(x => String(x.Email || '').toLowerCase() !== email);
+  lst.push({ Email: email, Trilha: trilha, AtualizadoEm: new Date().toISOString() });
+  const ok = await dbSalvar('IntegracaoTrilhas', lst);
+  if (ok) { _intg.trilhas = lst; showToast('Trilha atualizada.'); intgRender(); } else showToast('❌ Não foi possível salvar a trilha.');
+}
+function _intgHtmlCatalogo() {
+  const linhas = (_intg.docs || []).map((d, i) => `<tr>
+    <td><input value="${_intgEsc(d.Codigo)}" style="width:110px" onchange="_intg.docs[${i}].Codigo=this.value"></td>
+    <td><input value="${_intgEsc(d.Titulo)}" style="width:100%;min-width:200px" onchange="_intg.docs[${i}].Titulo=this.value"></td>
+    <td><input value="${_intgEsc(d.Rev)}" style="width:48px" onchange="_intg.docs[${i}].Rev=this.value"></td>
+    <td><select onchange="_intg.docs[${i}].Trilha=this.value">${INTG_TRILHAS.map(t => `<option ${t === d.Trilha ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
+    <td style="text-align:center"><input type="checkbox" ${d.Ativo ? 'checked' : ''} onchange="_intg.docs[${i}].Ativo=this.checked"></td>
+    <td><input value="${_intgEsc(d.Caminho)}" style="width:100%;min-width:220px" placeholder="caminho a partir de 01 - EXPEDIAN" onchange="_intg.docs[${i}].Caminho=this.value;_intg.docs[${i}].Link=''"></td>
+    <td style="text-align:center">${d.Link ? '🔗' : (d.Caminho ? '—' : '⚠️')}</td>
+  </tr>`).join('');
+  return `<div class="card">
+    <div style="font-size:.82rem;color:var(--text-muted);margin-bottom:8px">
+      <b>Ativo</b> = aparece para ciência. Deixe desmarcado o que ainda está em minuta. <b>Subir a revisão</b> pede nova ciência de todos da trilha.
+      Depois de ajustar os caminhos, clique em <b>Gerar links de leitura</b> para que todos consigam abrir (link somente leitura, só para a organização).
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <button class="btn-primary" onclick="intgSalvarCatalogo()">💾 Salvar catálogo</button>
+      <button class="btn-secondary" onclick="intgGerarLinks()">🔗 Gerar links de leitura</button>
+      <button class="btn-secondary" onclick="intgNovoDoc()">➕ Novo documento</button>
+    </div>
+    <div style="overflow-x:auto"><table class="data-table data-table-compact" style="width:100%">
+      <thead><tr><th>Código</th><th>Título</th><th>Rev.</th><th>Trilha</th><th>Ativo</th><th>Caminho no drive</th><th>Link</th></tr></thead>
+      <tbody>${linhas}</tbody></table></div></div>`;
+}
+function intgNovoDoc() { _intg.docs.push({ Id: 'D' + Date.now(), Codigo: '', Titulo: '', Rev: '00', Trilha: 'Todos', Ativo: false, Caminho: '', Link: '' }); intgRender(); }
+async function intgSalvarCatalogo() {
+  const ok = await dbSalvar('IntegracaoDocs', _intg.docs);
+  showToast(ok ? '✅ Catálogo salvo.' : '❌ Não foi possível salvar o catálogo.');
+}
+async function intgGerarLinks() {
+  const token = await getOneDriveToken();
+  const raiz = token ? await _odResolverRaiz01Expedian(token) : null;
+  if (!raiz) { showToast('⚠️ Sem acesso à pasta 01 - EXPEDIAN com este login.'); return; }
+  let n = 0, f = [];
+  for (const d of _intg.docs) {
+    if (!d.Caminho || d.Link) continue;
+    try {
+      const caminho = d.Caminho.split('/').map(encodeURIComponent).join('/');
+      const r = await fetch('https://graph.microsoft.com/v1.0/drives/' + raiz.driveId + '/items/' + raiz.itemId + ':/' + caminho + '?$select=id', { headers: { 'Authorization': 'Bearer ' + token } });
+      if (!r.ok) { f.push(d.Codigo); continue; }
+      const id = (await r.json()).id;
+      const r2 = await fetch('https://graph.microsoft.com/v1.0/drives/' + raiz.driveId + '/items/' + id + '/createLink', {
+        method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'view', scope: 'organization' }),
+      });
+      if (!r2.ok) { f.push(d.Codigo); continue; }
+      d.Link = ((await r2.json()).link || {}).webUrl || ''; if (d.Link) n++;
+    } catch (e) { f.push(d.Codigo); }
+  }
+  await dbSalvar('IntegracaoDocs', _intg.docs);
+  showToast((n ? '✅ ' + n + ' link(s) gerado(s).' : 'Nenhum link novo.') + (f.length ? ' ⚠️ Não encontrados: ' + f.join(', ') : ''));
+  intgRender();
+}
+
+/* -- Diretoria: copia os comprovantes para a pasta do colaborador no RH -- */
+let _odRhColabCache = null;
+async function _intgPastaColaborador(token, nome) {
+  const raiz = await _odResolverRaiz01Expedian(token);
+  if (!raiz) return null;
+  if (!_odRhColabCache) {
+    const caminho = OD_RH_COLAB.split('/').map(encodeURIComponent).join('/');
+    const r = await fetch('https://graph.microsoft.com/v1.0/drives/' + raiz.driveId + '/items/' + raiz.itemId + ':/' + caminho + ':/children?$select=id,name,folder&$top=300', { headers: { 'Authorization': 'Bearer ' + token } });
+    if (!r.ok) return null;
+    _odRhColabCache = ((await r.json()).value || []).filter(x => x.folder);
+  }
+  const alvo = _intgNorm(nome).split(' ');
+  const achou = _odRhColabCache.find(x => { const n = _intgNorm(String(x.name).split(' - ')[0]); return n === alvo.join(' ') || (alvo.length >= 2 && n.startsWith(alvo[0] + ' ' + alvo[1])); });
+  return achou ? { driveId: raiz.driveId, itemId: achou.id } : null;
+}
+async function intgArquivarPendentes(manual) {
+  if (typeof currentProfile === 'undefined' || currentProfile !== 'diretoria' || !navigator.onLine) return;
+  let lista;
+  try { lista = await dbLer('IntegracaoCiencias'); } catch (e) { return; }
+  const pend = (lista || []).filter(r => r && r.ArquivoId && r.ArquivoDriveId && !r.ArquivadoRH).slice(-40);
+  const token = pend.length ? await getOneDriveToken() : null;
+  let n = 0, semPasta = [];
+  for (const r of pend) {
+    try {
+      const pasta = await _intgPastaColaborador(token, r.Nome);
+      if (!pasta) { semPasta.push(r.Nome); continue; }
+      const destId = await garantirPastaOneDrive(token, pasta.driveId, pasta.itemId, OD_RH_SUB_TERMOS);
+      if (!destId) continue;
+      const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + r.ArquivoDriveId + '/items/' + r.ArquivoId + '/copy', {
+        method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parentReference: { driveId: pasta.driveId, id: destId }, name: r.ArquivoNome || ('Ciencia ' + r.Codigo + '.pdf'), '@microsoft.graph.conflictBehavior': 'replace' }),
+      });
+      if (resp.status === 202 || resp.ok) { n++; await dbAtualizar('IntegracaoCiencias', r.Id, { ArquivadoRH: true, ArquivadoRHEm: new Date().toISOString() }); }
+    } catch (e) { console.warn('[Integração] erro ao arquivar', e); }
+  }
+  if (manual) {
+    showToast((n ? '✅ ' + n + ' comprovante(s) arquivado(s).' : 'Nada pendente para arquivar.') + (semPasta.length ? ' ⚠️ Sem pasta no RH: ' + [...new Set(semPasta)].join(', ') : ''));
+    await intgCarregar(true); intgRender();
+  } else if (n) console.log('[Integração] comprovantes arquivados no RH:', n);
+}
+async function intgAvisarNoLogin() {
+  try {
+    await intgCarregar(true);
+    const email = _intgEmail(); if (!email) return;
+    const docs = _intgDocsDaTrilha(_intgTrilhaDe(email, _intgNome()));
+    const n = docs.filter(d => _intgStatus(email, d).st !== 'ciente').length;
+    if (n) showToast('📘 Você tem ' + n + ' documento(s) do SGI para ler e dar ciência em Minha Área › Integração e Documentos.');
+  } catch (e) {}
 }
 
 /* -- Conferido → Movimento Mensal (pedido Tiago 18/12/2026: "depois que
