@@ -1730,11 +1730,14 @@ async function acessoAbrirModalServico(id) {
       <div style="font-weight:800;font-size:.95rem">🔑 ${mod.icon} ${mod.label}</div>
       <button class="btn-secondary" style="padding:5px 12px" onclick="acessoFecharModalServico('${id}')">✕ Fechar</button>
     </div>
-    <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:12px">Marque quem pode usar este serviço. Diretoria e coordenação já têm acesso. Vale quando o colaborador abrir o app de novo.</div>
+    <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:12px">Marque quem pode usar este serviço. Diretoria e coordenação já têm acesso. Vale quando o colaborador abrir o app de novo.${id === 'checklist_fauna' ? ' Na Fauna, marque também os projetos de cada pessoa: ela só vê os projetos marcados.' : ''}</div>
     ${cols.map(c => `<label style="display:flex;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid var(--border);cursor:pointer">
       <input type="checkbox" style="width:18px;height:18px;accent-color:var(--green-main)" ${acessoModulosDoUsuario(c.email).includes(id) ? 'checked' : ''} onchange="acessosAlternar('${c.email}','${id}',this.checked,this)">
       <span style="font-size:.82rem"><strong>${c.nome}</strong> <span style="color:var(--text-muted);font-size:.72rem">· ${c.cargo}</span></span>
-    </label>`).join('')}
+    </label>${id === 'checklist_fauna' ? `<div style="display:flex;flex-wrap:wrap;gap:6px 14px;padding:4px 6px 10px 34px;border-bottom:1px solid var(--border)">
+      <span style="font-size:.7rem;color:var(--text-muted);width:100%">Projetos que ${c.nome.split(' ')[0]} pode ver:</span>
+      ${FAUNA_EMPREENDIMENTOS.map((e, i) => `<label style="display:flex;align-items:center;gap:6px;font-size:.74rem;cursor:pointer"><input type="checkbox" style="width:15px;height:15px;accent-color:var(--green-main)" ${faunaProjetosDoUsuario(c.email).includes(e.nome) ? 'checked' : ''} onchange="faunaAcessoAlternarProjeto('${c.email}',${i},this.checked,this)"> ${e.nome}</label>`).join('')}
+    </div>` : ''}`).join('')}
   </div>`;
   document.body.appendChild(m);
 }
@@ -60416,6 +60419,10 @@ const FAUNA_PROFISSIONAIS = [
 const FAUNA_EMPREENDIMENTOS = [
   { nome: 'Rodovia Expresso Porto – BR 364', cliente: 'Concessionária Nova 364 S/A', contrato: '364/210/2026' },
   { nome: 'LT 500 kV UHE Jirau/Coletora Porto Velho C1, C2 e C3', cliente: 'Jirau Energia S/A', contrato: '' },
+  // Contrato Energisa nº 2027000601 (CLM 109803) — afugentamento e resgate de fauna
+  // na supressão das LDATs (Proposta 050-2026), vigência a partir de 07/01/2027.
+  { nome: 'LDAT 138 kV Pimenta Bueno – Cacoal', cliente: 'Energisa Rondônia', contrato: '2027000601' },
+  { nome: 'LDAT 69 kV Cerejeiras – Corumbiara', cliente: 'Energisa Rondônia', contrato: '2027000601' },
 ];
 
 /* -- Slug curto do empreendimento, usado em nomes de arquivo PDF. -- */
@@ -60423,6 +60430,8 @@ function faunaSlugEmpreendimento(nome) {
   if (!nome) return 'Fauna';
   if (/Jirau/i.test(nome)) return 'Jirau';
   if (/364/.test(nome)) return 'Nova364';
+  if (/Cacoal/i.test(nome)) return 'ERO-PBO-Cacoal';
+  if (/Corumbiara/i.test(nome)) return 'ERO-Cerejeiras-Corumbiara';
   return nome.replace(/[^\w]+/g, '').slice(0, 20) || 'Fauna';
 }
 
@@ -60432,6 +60441,66 @@ function faunaBuscarProfissional(nome) {
 
 function faunaBuscarEmpreendimento(nome) {
   return FAUNA_EMPREENDIMENTOS.find(e => e.nome === nome) || null;
+}
+
+/* -- Acesso por projeto no módulo de Fauna (pedido 31/12/2026): o colaborador
+   só enxerga os empreendimentos que a diretoria liberou para ele (campo
+   FaunaProjetos na tabela AcessosModulos, marcado no 🔑 do serviço Fauna).
+   Diretoria e coordenação veem todos. E ninguém mexe em registro de outra
+   pessoa: só o autor (ou a Diretoria) edita ou pede exclusão. -- */
+function faunaAcessoTodos() { return typeof currentProfile === 'undefined' || currentProfile !== 'colaborador'; }
+function faunaProjetosDoUsuario(email) {
+  email = String(email || '').toLowerCase();
+  const lista = window._acessosModulos || [];
+  let r = lista.find(x => String(x.Email || '').toLowerCase() === email);
+  if (!r && typeof users !== 'undefined' && users[email]) {
+    const nm = users[email].name;
+    r = lista.find(x => users[String(x.Email || '').toLowerCase()] && users[String(x.Email || '').toLowerCase()].name === nm);
+  }
+  return (r && Array.isArray(r.FaunaProjetos)) ? r.FaunaProjetos : [];
+}
+function faunaEmpsVisiveis() {
+  if (faunaAcessoTodos()) return FAUNA_EMPREENDIMENTOS;
+  const p = faunaProjetosDoUsuario(_acessoEmailAtual());
+  return FAUNA_EMPREENDIMENTOS.filter(e => p.includes(e.nome));
+}
+function faunaPodeVerRegistro(r) {
+  if (faunaAcessoTodos()) return true;
+  const emp = (r && r.empreendimento) || '';
+  return !!emp && faunaEmpsVisiveis().some(e => e.nome === emp);
+}
+function _faunaMesmaPessoa(email) {
+  const me = _acessoEmailAtual(); email = String(email || '').toLowerCase();
+  if (!me || !email) return false;
+  if (me === email) return true;
+  return typeof users !== 'undefined' && users[me] && users[email] && users[me].name === users[email].name;
+}
+function faunaPodeMexer(r) {
+  if (typeof currentProfile !== 'undefined' && currentProfile === 'diretoria') return true;
+  return !!r && _faunaMesmaPessoa(r.CriadoPorEmail);
+}
+function faunaAvisoSemProjeto() {
+  return faunaEmpsVisiveis().length ? '' : `<div class="card" style="margin-bottom:16px;border-left:4px solid #d97706;font-size:.85rem">🔒 Nenhum projeto de fauna liberado para você ainda. Peça à diretoria para liberar o seu projeto.</div>`;
+}
+async function faunaAcessoAlternarProjeto(email, idx, marcado, chk) {
+  if (currentProfile !== 'diretoria') { showToast('⚠️ Só a diretoria libera projetos.'); if (chk) chk.checked = !marcado; return; }
+  const emp = FAUNA_EMPREENDIMENTOS[idx]; if (!emp) return;
+  if (chk) chk.disabled = true;
+  const u = users[email] || {};
+  const quem = (window._currentUser && window._currentUser.name) || '';
+  const { ok } = await _dbGravarComRetry('AcessosModulos', lista => {
+    lista = Array.isArray(lista) ? lista : [];
+    let r = lista.find(x => String(x.Email || '').toLowerCase() === email);
+    if (!r) { r = { Id: Date.now(), Created: new Date().toISOString(), Email: email, Nome: u.name || email, Modulos: [] }; lista.push(r); }
+    const s = new Set(r.FaunaProjetos || []); if (marcado) s.add(emp.nome); else s.delete(emp.nome);
+    r.FaunaProjetos = FAUNA_EMPREENDIMENTOS.map(e => e.nome).filter(n => s.has(n));
+    r.AtualizadoEm = new Date().toISOString(); r.AtualizadoPor = quem;
+    return lista;
+  });
+  if (chk) chk.disabled = false;
+  if (!ok) { showToast('❌ Não consegui salvar no OneDrive. Tente de novo.'); if (chk) chk.checked = !marcado; return; }
+  showToast((marcado ? '✅ Projeto liberado: ' : '🔒 Projeto retirado: ') + emp.nome + ' — ' + (u.name || email));
+  await acessosCarregar(true);
 }
 
 /* -- Filtro de empreendimento (Nova 364 / Jirau) usado para separar os
@@ -60449,7 +60518,7 @@ function faunaFiltrarEmp(nome) {
 function faunaHtmlFiltroEmp() {
   return `<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
     <button onclick="faunaFiltrarEmp('')" style="padding:8px 14px;border-radius:8px;border:1.5px solid var(--border);cursor:pointer;font-weight:600;font-size:.78rem;font-family:'Mont',sans-serif;background:${!window._faunaFiltroEmp?'var(--green-main,#2e7d32)':'var(--surface)'};color:${!window._faunaFiltroEmp?'#fff':'var(--text)'}">Todos</button>
-    ${FAUNA_EMPREENDIMENTOS.map(e => `<button onclick="faunaFiltrarEmp('${e.nome.replace(/'/g, "\\'")}')" style="padding:8px 14px;border-radius:8px;border:1.5px solid var(--border);cursor:pointer;font-weight:600;font-size:.78rem;font-family:'Mont',sans-serif;background:${window._faunaFiltroEmp===e.nome?'var(--green-main,#2e7d32)':'var(--surface)'};color:${window._faunaFiltroEmp===e.nome?'#fff':'var(--text)'}">${e.nome}</button>`).join('')}
+    ${faunaEmpsVisiveis().map(e => `<button onclick="faunaFiltrarEmp('${e.nome.replace(/'/g, "\\'")}')" style="padding:8px 14px;border-radius:8px;border:1.5px solid var(--border);cursor:pointer;font-weight:600;font-size:.78rem;font-family:'Mont',sans-serif;background:${window._faunaFiltroEmp===e.nome?'var(--green-main,#2e7d32)':'var(--surface)'};color:${window._faunaFiltroEmp===e.nome?'#fff':'var(--text)'}">${e.nome}</button>`).join('')}
   </div>`;
 }
 
@@ -60480,6 +60549,7 @@ async function faunaExportarExcel() {
   const filtroEmp = window._faunaFiltroEmp || '';
   const filtroMes = window._faunaFiltroMes || '';
   const itemsLeves = (window._faunaHistorico || [])
+    .filter(faunaPodeVerRegistro)
     .filter(r => !filtroEmp || (r.empreendimento || '') === filtroEmp)
     .filter(r => !filtroMes || (r.data || '').slice(0, 7) === filtroMes)
     .slice()
@@ -60768,6 +60838,7 @@ async function faunaExcluirRegistro(id) {
       solicitação com motivo, que fica pendente até a Diretoria aprovar ou
       rejeitar (mesmo padrão de flashSolicitarExclusao/equipSolicitarExclusao). -- */
 async function faunaSolicitarExclusao(id) {
+  { const _r = (window._faunaHistorico || []).find(x => x.Id === id); if (!faunaPodeMexer(_r)) { showToast('⛔ Só quem criou o registro (ou a Diretoria) pode editar ou pedir exclusão.'); return; } }
   const motivo = prompt('Por que esta Ficha de Campo deve ser excluída?\n\nIsso vai ser enviado pra Diretoria aprovar.');
   if (motivo === null) return;
   if (!motivo.trim()) { showToast('⚠️ Informe o motivo da solicitação.'); return; }
@@ -60832,6 +60903,12 @@ async function faunaSalvar() {
     CriadoPorNome: window._currentUser ? window._currentUser.name : '',
     CriadoPorEmail: window._currentUser ? window._currentUser.email : '',
   };
+  if (editando) {
+    const _orig = (window._faunaHistorico || []).find(x => x.Id === meuId);
+    if (_orig && !faunaPodeMexer(_orig)) { showToast('⛔ Só quem criou a ficha (ou a Diretoria) pode alterá-la.'); return; }
+    if (_orig && _orig.CriadoPorEmail) { registro.CriadoPorNome = _orig.CriadoPorNome || registro.CriadoPorNome; registro.CriadoPorEmail = _orig.CriadoPorEmail; }
+  }
+  if (!faunaAcessoTodos() && !faunaEmpsVisiveis().some(e => e.nome === registro.empreendimento)) { showToast('⛔ Escolha um empreendimento liberado para você.'); return; }
 
   showSyncStatus('Salvando ficha de campo...');
 
@@ -60866,6 +60943,7 @@ async function faunaSalvar() {
 /* -- Carrega uma ficha já salva de volta no formulário pra edição
    (busca o snapshot completo com fotos em Checklists/Fauna/dados). -- */
 async function faunaEditarRegistro(id) {
+  { const _r = (window._faunaHistorico || []).find(x => x.Id === id); if (!faunaPodeMexer(_r)) { showToast('⛔ Só quem criou o registro (ou a Diretoria) pode editar ou pedir exclusão.'); return; } }
   showSyncStatus('Carregando ficha para edição...');
   const r = (window._faunaHistorico || []).find(x => x.Id === id);
   const caminho = (r && r.arquivoDados) || ('Checklists/Fauna/dados/' + id + '.json');
@@ -61104,6 +61182,7 @@ function faunaHtmlHistorico() {
   const filtro = window._faunaFiltroEmp || '';
   const filtroMes = window._faunaFiltroMes || '';
   const lista = (window._faunaHistorico || [])
+    .filter(faunaPodeVerRegistro)
     .filter(r => !filtro || (r.empreendimento || '') === filtro)
     .filter(r => !filtroMes || (r.data || '').slice(0, 7) === filtroMes)
     .slice().sort((a, b) => {
@@ -61128,7 +61207,7 @@ function faunaHtmlHistorico() {
         <span class="status-pill ${tipoCor}" style="font-size:.62rem">${f.tipoRegistro || '—'}</span>
         <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
           <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaVerRegistro(${f.Id})">👁️ Ver</button>
-          <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaEditarRegistro(${f.Id})">✏️ Editar</button>
+          ${faunaPodeMexer(f) ? `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaEditarRegistro(${f.Id})">✏️ Editar</button>` : ''}
           <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaExportarRegistro(${f.Id})">🖨️ Exportar PDF</button>
           ${(() => {
             // Só a Diretoria exclui direto; colaborador/coordenador precisam solicitar
@@ -61140,6 +61219,7 @@ function faunaHtmlHistorico() {
                    <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaResponderSolicitacaoExclusao(${f.Id}, false)">✋ Rejeitar</button>`
                 : `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem;color:var(--red)" onclick="faunaExcluirRegistro(${f.Id})">🗑️ Excluir</button>`;
             }
+            if (!faunaPodeMexer(f)) return pendente ? `<span class="status-pill" style="font-size:.62rem;background:#fff8e6;color:#d97706;border:1px solid #d97706">⏳ Exclusão solicitada</span>` : '';
             return pendente
               ? `<span class="status-pill" style="font-size:.62rem;background:#fff8e6;color:#d97706;border:1px solid #d97706">⏳ Exclusão solicitada</span>`
               : `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem;color:var(--red)" onclick="faunaSolicitarExclusao(${f.Id})">🗑️ Solicitar exclusão</button>`;
@@ -61161,7 +61241,7 @@ function pageChecklistFauna() {
     <button onclick="faunaTrocarSubTab('ficha')" style="flex:1;padding:12px;border-radius:10px;border:1.5px solid var(--border);cursor:pointer;font-weight:700;font-size:.85rem;font-family:'Mont',sans-serif;background:${sub==='ficha'?'var(--brand-brown,#3F261F)':'var(--surface)'};color:${sub==='ficha'?'#fff':'var(--text)'}">📋 Ficha de Campo</button>
     <button onclick="faunaTrocarSubTab('flash')" style="flex:1;padding:12px;border-radius:10px;border:1.5px solid var(--border);cursor:pointer;font-weight:700;font-size:.85rem;font-family:'Mont',sans-serif;background:${sub==='flash'?'var(--brand-brown,#3F261F)':'var(--surface)'};color:${sub==='flash'?'#fff':'var(--text)'}">🚧 Flash Report</button>
   </div>`;
-  return subNav + (sub === 'flash' ? pageFaunaFlash() : pageFaunaFicha());
+  return subNav + faunaAvisoSemProjeto() + (sub === 'flash' ? pageFaunaFlash() : pageFaunaFicha());
 }
 
 function pageFaunaFicha() {
@@ -61174,7 +61254,7 @@ function pageFaunaFicha() {
     <div class="card" style="margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
       <div style="font-size:.85rem;color:var(--text-muted)">Preencha uma ficha sempre que houver afugentamento, resgate ou avistamento de fauna silvestre em campo. Escolha o empreendimento para começar:</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        ${FAUNA_EMPREENDIMENTOS.map(e => `<button class="btn-primary" onclick="faunaAbrirNovo('${e.nome.replace(/'/g, "\\'")}')">➕ ${e.nome}</button>`).join('')}
+        ${faunaEmpsVisiveis().map(e => `<button class="btn-primary" onclick="faunaAbrirNovo('${e.nome.replace(/'/g, "\\'")}')">➕ ${e.nome}</button>`).join('')}
       </div>
     </div>
 
@@ -61217,7 +61297,7 @@ function pageFaunaFicha() {
       <div class="form-group" style="margin:0"><label>Empreendimento</label>
         <select onchange="faunaSelecionarEmpreendimento(this.value)">
           <option value="">Selecione...</option>
-          ${FAUNA_EMPREENDIMENTOS.map(e => `<option value="${e.nome}" ${d.empreendimento===e.nome?'selected':''}>${e.nome}</option>`).join('')}
+          ${faunaEmpsVisiveis().map(e => `<option value="${e.nome}" ${d.empreendimento===e.nome?'selected':''}>${e.nome}</option>`).join('')}
         </select>
       </div>
       <div class="form-group" style="margin:0"><label>Cliente</label><input value="${(d.cliente||'').replace(/"/g,'&quot;')}" oninput="faunaCampo('cliente', this.value)"></div>
@@ -61446,6 +61526,7 @@ async function faunaFlashExcluirRegistro(id) {
       uma solicitação com motivo, que fica pendente até a Diretoria aprovar ou
       rejeitar (mesmo padrão de flashSolicitarExclusao/equipSolicitarExclusao). -- */
 async function faunaFlashSolicitarExclusao(id) {
+  { const _r = (window._faunaFlashHistorico || []).find(x => x.Id === id); if (!faunaPodeMexer(_r)) { showToast('⛔ Só quem criou o registro (ou a Diretoria) pode editar ou pedir exclusão.'); return; } }
   const motivo = prompt('Por que este Flash Report de Fauna deve ser excluído?\n\nIsso vai ser enviado pra Diretoria aprovar.');
   if (motivo === null) return;
   if (!motivo.trim()) { showToast('⚠️ Informe o motivo da solicitação.'); return; }
@@ -61490,6 +61571,8 @@ async function faunaFlashSalvar() {
   const d = window._faunaFlashData;
   if (!d.data) { showToast('⚠️ Informe a data do relatório.'); return; }
   const editandoId = window._faunaFlashRegistroAtualId;
+  if (editandoId) { const _o = (window._faunaFlashHistorico || []).find(x => x.Id === editandoId); if (_o && !faunaPodeMexer(_o)) { showToast('⛔ Só quem criou o Flash Report (ou a Diretoria) pode alterá-lo.'); return; } }
+  if (!faunaAcessoTodos() && !faunaEmpsVisiveis().some(e => e.nome === (d.empreendimento || ''))) { showToast('⛔ Escolha um empreendimento liberado para você.'); return; }
   showSyncStatus('Enviando fotos...');
   const fotosParaSalvar = await faunaFlashPrepararFotosParaSalvar(d.fotos || [], d.data);
   const registro = {
@@ -61517,6 +61600,7 @@ async function faunaFlashSalvar() {
 }
 
 async function faunaFlashEditarRegistro(id) {
+  { const _r = (window._faunaFlashHistorico || []).find(x => x.Id === id); if (!faunaPodeMexer(_r)) { showToast('⛔ Só quem criou o registro (ou a Diretoria) pode editar ou pedir exclusão.'); return; } }
   const f = (window._faunaFlashHistorico || []).find(r => r.Id === id);
   if (!f) { showToast('⚠️ Registro não encontrado.'); return; }
   showSyncStatus('Carregando fotos...');
@@ -61700,7 +61784,7 @@ async function faunaFlashExportarRegistro(id) {
 
 function faunaFlashHtmlHistorico() {
   const filtro = window._faunaFiltroEmp || '';
-  const lista = (window._faunaFlashHistorico || []).filter(r => !filtro || (r.empreendimento || '') === filtro).slice().sort((a, b) => {
+  const lista = (window._faunaFlashHistorico || []).filter(faunaPodeVerRegistro).filter(r => !filtro || (r.empreendimento || '') === filtro).slice().sort((a, b) => {
     const na = parseInt(a.numero, 10) || 0, nb = parseInt(b.numero, 10) || 0;
     if (nb !== na) return nb - na;
     return (b.data || '').localeCompare(a.data || '');
@@ -61720,7 +61804,7 @@ function faunaFlashHtmlHistorico() {
       </div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
         <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaFlashVerRegistro(${f.Id})">👁️ Ver</button>
-        <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaFlashEditarRegistro(${f.Id})">✏️ Editar</button>
+        ${faunaPodeMexer(f) ? `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaFlashEditarRegistro(${f.Id})">✏️ Editar</button>` : ''}
         <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaFlashExportarRegistro(${f.Id})">🖨️ Exportar PDF</button>
         ${(() => {
           // Só a Diretoria exclui direto; colaborador/coordenador precisam solicitar
@@ -61732,6 +61816,7 @@ function faunaFlashHtmlHistorico() {
                  <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaFlashResponderSolicitacaoExclusao(${f.Id}, false)">✋ Rejeitar</button>`
               : `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem;color:var(--red)" onclick="faunaFlashExcluirRegistro(${f.Id})">🗑️ Excluir</button>`;
           }
+          if (!faunaPodeMexer(f)) return pendente ? `<span class="status-pill" style="font-size:.62rem;background:#fff8e6;color:#d97706;border:1px solid #d97706">⏳ Exclusão solicitada</span>` : '';
           return pendente
             ? `<span class="status-pill" style="font-size:.62rem;background:#fff8e6;color:#d97706;border:1px solid #d97706">⏳ Exclusão solicitada</span>`
             : `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem;color:var(--red)" onclick="faunaFlashSolicitarExclusao(${f.Id})">🗑️ Solicitar exclusão</button>`;
@@ -61752,7 +61837,7 @@ function pageFaunaFlash() {
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         ${(window._faunaFlashHistorico || []).some(r => (r.fotos || []).some(f => f && f.dataUrl)) ? `
         <button class="btn-secondary" style="font-size:.75rem" onclick="faunaFlashMigrarFotosAntigasParaOneDrive()" title="Move as fotos que ainda estão embutidas nos registros antigos para arquivos separados no OneDrive, reduzindo bastante o tamanho do arquivo principal">🧹 Migrar fotos antigas</button>` : ''}
-        ${FAUNA_EMPREENDIMENTOS.map(e => `<button class="btn-primary" onclick="faunaFlashAbrirNovo('${e.nome.replace(/'/g, "\\'")}')">➕ ${e.nome}</button>`).join('')}
+        ${faunaEmpsVisiveis().map(e => `<button class="btn-primary" onclick="faunaFlashAbrirNovo('${e.nome.replace(/'/g, "\\'")}')">➕ ${e.nome}</button>`).join('')}
       </div>
     </div>
 
@@ -61780,7 +61865,7 @@ function pageFaunaFlash() {
       <div class="form-group" style="margin:0"><label>Empreendimento</label>
         <select onchange="faunaFlashSelecionarEmpreendimento(this.value)">
           <option value="">Selecione...</option>
-          ${FAUNA_EMPREENDIMENTOS.map(e => `<option value="${e.nome}" ${d.empreendimento===e.nome?'selected':''}>${e.nome}</option>`).join('')}
+          ${faunaEmpsVisiveis().map(e => `<option value="${e.nome}" ${d.empreendimento===e.nome?'selected':''}>${e.nome}</option>`).join('')}
         </select>
       </div>
       <div class="form-group" style="margin:0"><label>Cliente</label><input value="${(d.cliente||'').replace(/"/g,'&quot;')}" oninput="faunaFlashCampo('cliente', this.value)"></div>
@@ -77699,7 +77784,7 @@ async function gdCarregarDados(forcar) {
         // Migração: ASO já gerenciado na aba Colaboradores — atualizar descrição e status
         const asoIdx = doc.acoes.findIndex(a => a.descricao && a.descricao.startsWith('Criar planilha de controle de vencimento de ASOs'));
         if (asoIdx >= 0) {
-          doc.acoes[asoIdx].descricao = 'Controle de vencimento de ASOs por colaborador — gerenciado na aba Colaboradores do app (PCMSO REV05)';
+          doc.acoes[asoIdx].descricao = 'Controle de vencimento de ASOs por colaborador — gerenciado na aba Colaboradores do app (PCMSO Rev. 01 – dez/2026)';
           if (doc.acoes[asoIdx].status === 'pendente') doc.acoes[asoIdx].status = 'em_andamento';
         }
       }
@@ -77978,23 +78063,113 @@ async function gdExcluirDocEmpresa(idx) {
 // Observação: os exames por GHE 03 (Motorista / Op. Máquinas Pesadas) ainda usam o
 // mesmo conjunto do GHE 02, pois o PCMSO REV04 não pôde ser lido para confirmar um
 // conjunto próprio — confirmar com o SESMT/PCMSO se houver diferença.
-/* -- Kits-base de EPI por GHE, conforme riscos do PGR REV05 (choque elétrico/subestação
-      no GHE02, condução de veículo/máquina no GHE03, escritório no GHE01). Fonte: ficha
-      modelo do RH (kit real entregue a Auxiliar de Campo, GHE02) + riscos já mapeados nas
-      tabelas riscosGHE01/02/03 usadas no ASO. Cada função pode somar itens extras próprios. -- */
-const PGR_EPI_KIT_GHE01 = [
-  'Uniforme da empresa (conj.)',
-];
-const PGR_EPI_KIT_GHE02 = [
-  'Capacete aba frontal', 'Bota eletricista', 'Luva pigmentada', 'Par Luva Nitrílica',
-  'Perneira', 'Óculos de proteção incolor', 'Óculos de proteção fumê',
-  'Camisa antichama', 'Calça antichama', 'Capuz Balaclava',
-  'Uniforme da empresa (conj.)', 'Protetor solar fator 50 ou mais c/ repelente',
-];
-const PGR_EPI_KIT_GHE03 = [
-  'Botina de segurança c/ biqueira', 'Luva de raspa', 'Óculos de proteção incolor',
-  'Protetor auricular', 'Uniforme refletivo', 'Protetor solar fator 50 ou mais c/ repelente',
-];
+/* -- PGR/PCMSO Rev. 01 (dez/2026 — PGR aprovado 16/12/2026, PCMSO aprovado 17/12/2026).
+      Atualizado em 31/12/2026 (pedido do Tiago): 9 GHEs, riscos, exames e EPIs conforme os
+      programas novos. Substitui a base REV05 (GHE 01/02/03). Fonte dos EPIs: PGR item 20,
+      "Tabela de EPIs utilizados x funções"; riscos e exames: PCMSO item 19 (por GHE). -- */
+const PGR_REV_LABEL = 'PGR/PCMSO Rev. 01 (dez/2026)';
+const PGR_GHE_INFO = {
+  ghe01: { setor:'Administrativo', ambiente:'Escritório' },
+  ghe02: { setor:'Transporte', ambiente:'Veículos / ambientes externos' },
+  ghe03: { setor:'Operacional / Trabalho em altura', ambiente:'Obras / florestas / subestações / trabalho em altura' },
+  ghe04: { setor:'Operacional / ADM', ambiente:'ADM / obras / florestas' },
+  ghe05: { setor:'Operacional / ADM', ambiente:'ADM / obras / florestas' },
+  ghe06: { setor:'Operacional / ADM', ambiente:'ADM / obras / florestas / subestação' },
+  ghe07: { setor:'Operacional / ADM', ambiente:'ADM / florestas' },
+  ghe08: { setor:'Operacional / ADM', ambiente:'Obras / florestas / subestações' },
+  ghe09: { setor:'Operacional', ambiente:'Obras / florestas / subestações' },
+};
+// EPIs por GHE: [item, 'O' (obrigatório) | 'E' (eventual)] — PGR Rev. 01, item 20.
+const _EPI = {
+  bota:['Bota eletricista','O'], capacete:['Capacete aba frontal','E'], colete:['Colete salva-vidas classe III','E'],
+  cinto:['Cinto de segurança c/ talabartes','E'], ocInc:['Óculos de proteção incolor','O'], ocFume:['Óculos de proteção fumê','O'],
+  luvaPig:['Luva pigmentada','E'], luvaVaq:['Luva de vaqueta','E'], luvaRas:['Luva de raspa','E'], luvaNit:['Par Luva Nitrílica','E'],
+  balaO:['Capuz Balaclava','O'], balaE:['Capuz Balaclava','E'], camisa:['Camisa antichama','O'], calca:['Calça antichama','O'],
+  pff2:['Máscara semifacial PFF2','E'], agro:['Conjunto agro/herbicida hidrorrepelente','E'], perneira:['Perneira','E'],
+  solar:['Protetor solar fator 50 ou mais c/ repelente','O'], auric:['Protetor auricular','E'], unif:['Uniforme da empresa (conj.)','O'],
+};
+const _kit = (...k) => k.map(x => _EPI[x]);
+const PGR_EPI_GHE = {
+  ghe01: _kit('bota','capacete','ocInc','ocFume','unif'),
+  ghe02: _kit('bota','capacete','ocInc','ocFume','unif','perneira','solar','auric'),
+  ghe03: _kit('bota','capacete','colete','cinto','ocInc','ocFume','luvaPig','luvaVaq','luvaRas','luvaNit','balaO','camisa','calca','pff2','agro','perneira','solar','auric','unif'),
+  ghe04: _kit('bota','capacete','colete','ocInc','ocFume','luvaPig','luvaVaq','luvaRas','balaE','perneira','solar','auric','unif'),
+  ghe05: _kit('bota','capacete','colete','ocInc','ocFume','luvaPig','luvaVaq','luvaRas','balaE','perneira','solar','auric','unif'),
+  ghe06: _kit('bota','capacete','colete','ocInc','ocFume','luvaPig','balaO','camisa','calca','perneira','solar','auric','unif'),
+  ghe07: _kit('bota','capacete','colete','ocInc','ocFume','luvaPig','perneira','solar','unif'),
+  ghe08: _kit('bota','capacete','colete','cinto','ocInc','ocFume','luvaPig','luvaVaq','luvaRas','luvaNit','perneira','solar','auric','unif'),
+  ghe09: _kit('bota','capacete','colete','cinto','ocInc','ocFume','luvaPig','luvaVaq','luvaRas','luvaNit','balaO','camisa','calca','pff2','agro','perneira','solar','auric','unif'),
+};
+// Itens de uso coletivo/pontual (colete, cinto, conjunto agro) não entram no kit sugerido da 1ª entrega.
+const PGR_EPI_NAO_KIT = ['Colete salva-vidas classe III', 'Cinto de segurança c/ talabartes', 'Conjunto agro/herbicida hidrorrepelente'];
+const pgrEpiNomes = ghe => (PGR_EPI_GHE[ghe] || []).map(e => e[0]);
+const pgrEpiKitSugerido = ghe => pgrEpiNomes(ghe).filter(n => !PGR_EPI_NAO_KIT.includes(n));
+// Mantidos por compatibilidade (datalist e telas antigas): todos os itens do PGR Rev. 01.
+const PGR_EPI_KIT_GHE01 = pgrEpiNomes('ghe01');
+const PGR_EPI_KIT_GHE02 = [...new Set(Object.keys(PGR_EPI_GHE).flatMap(pgrEpiNomes))];
+const PGR_EPI_KIT_GHE03 = [];
+
+/* -- Riscos do PCMSO/PGR Rev. 01 (item 19), com perigo, dano, classificação e medida de controle. -- */
+const _R = {
+  ruido:     { cat:'Físico', risco:'Ruído', perigo:'Motosserra e máquinas na frente de supressão; transformadores; medição de ruído', dano:'Problemas no sistema auditivo', nivel:'Tolerável', medida:'Distância segura das fontes de ruído; protetor auditivo quando necessário; audiometria periódica.' },
+  ruidoVeic: { cat:'Físico', risco:'Ruído', perigo:'Veículo em funcionamento', dano:'Problemas no sistema auditivo', nivel:'Tolerável', medida:'Manutenção do veículo; protetor auditivo quando necessário; audiometria.' },
+  uv:        { cat:'Físico', risco:'Radiação não ionizante (UVA/UVB)', perigo:'Atividade a céu aberto (campo)', dano:'Queimaduras, desidratação, danos oculares, dores de cabeça', nivel:'Baixo', medida:'Uniforme, chapéu e protetor solar; pausas programadas e hidratação; APR.' },
+  quimico:   { cat:'Químico', risco:'Herbicida, formicida e adubo', perigo:'Roçada química e controle de formigas no PRAD', dano:'Intoxicação', nivel:'Tolerável', medida:'Conjunto agro/herbicida, luva nitrílica e máscara PFF2; seguir a FISPQ do produto; APR.' },
+  bio:       { cat:'Biológico', risco:'Vírus, fungos e bactérias', perigo:'Picada de insetos vetores; contato com vegetação e água', dano:'Doenças endêmicas da região (febre amarela, dengue, chikungunya, zika, oropouche, leishmaniose)', nivel:'Tolerável', medida:'Repelente, roupa longa e botina; vacinas em dia; ações de emergência; APR.' },
+  raiva:     { cat:'Biológico', risco:'Raiva', perigo:'Mordida ou arranhão de morcego e mamíferos na captura e no resgate', dano:'Morte', nivel:'Moderado', medida:'Luva de raspa, cambão, puçá e caixa de transporte; vacina pré-exposição e titulação de anticorpos; protocolo pós-exposição.' },
+  carrapato: { cat:'Biológico', risco:'Carrapatos, febre maculosa e outras zoonoses', perigo:'Pasto, mata e manejo de animais silvestres', dano:'Doença infecciosa', nivel:'Tolerável', medida:'Repelente, roupa longa e botina; inspeção do corpo ao fim do dia; calça por dentro da bota.' },
+  postura:   { cat:'Ergonômico', risco:'Postura inadequada', perigo:'Postura em atividades de campo e longas caminhadas', dano:'Desconforto muscular', nivel:'Baixo', medida:'Pausas durante a atividade; treinamento de integração; APR.' },
+  posturaAdm:{ cat:'Ergonômico', risco:'Postura inadequada', perigo:'Postura durante atividades administrativas (escritório) e em campo', dano:'Desconforto muscular', nivel:'Baixo', medida:'Pausas durante a atividade; mobiliário adequado; treinamento de integração.' },
+  posturaVeic:{ cat:'Ergonômico', risco:'Postura inadequada', perigo:'Postura na condução do veículo', dano:'Desconforto muscular', nivel:'Baixo', medida:'Pausas programadas na viagem; ajuste do banco; limite de jornada ao volante.' },
+  sentado:   { cat:'Ergonômico', risco:'Postura sentada por longos períodos', perigo:'Atividades administrativas', dano:'Problemas circulatórios nos membros inferiores e dores musculares', nivel:'Baixo', medida:'Intervalos e pausas para alongamento; mobiliário adequado.' },
+  repetitivo:{ cat:'Ergonômico', risco:'Movimentos repetitivos', perigo:'Digitação e uso do mouse', dano:'Desconforto muscular', nivel:'Baixo', medida:'Pausas; mobiliário e periféricos adequados (apoio de punho).' },
+  peso:      { cat:'Ergonômico', risco:'Levantamento e transporte manual de peso', perigo:'Transporte de materiais e equipamentos', dano:'Fadiga física, dores musculares e lesões', nivel:'Tolerável', medida:'Luvas de segurança; revezamento e trabalho em equipe; treinamento de integração; APR.' },
+  eletrico:  { cat:'Acidente', risco:'Choque elétrico, arco elétrico, incêndio/explosão e tensão de passo', perigo:'Acesso esporádico ao pátio de subestação (barramentos, transformadores e cubículos), coleta na caixa SAO e medição de ruído', dano:'Queimaduras, hemorragias, traumas e morte', nivel:'Moderado', medida:'Capacete classe B, camisa e calça antichama e botina de eletricista; LSS emitida pela Energisa; entrada sempre em dupla; permanecer na zona livre e não tocar em equipamentos; APR.' },
+  raio:      { cat:'Acidente', risco:'Descarga atmosférica', perigo:'Trabalho a céu aberto em faixa e mata, na estação chuvosa', dano:'Hemorragias, traumas e morte', nivel:'Tolerável', medida:'Protocolo de parada e abrigo ao ouvir trovão.' },
+  arvore:    { cat:'Acidente', risco:'Queda de árvore, galho ou tora', perigo:'Frente de supressão com motosserra e trator; árvores mortas no inventário', dano:'Morte e fraturas', nivel:'Tolerável', medida:'Capacete; isolamento de área; distância segura da área de risco; APR.' },
+  maquina:   { cat:'Acidente', risco:'Atropelamento ou prensagem por máquina', perigo:'Escavadeira, trator e caminhão de terceiros no canteiro e na faixa', dano:'Morte e esmagamento', nivel:'Tolerável', medida:'Capacete; distância segura de máquinas em operação; contato visual com o operador; APR.' },
+  altura:    { cat:'Acidente', risco:'Trabalho em altura', perigo:'Resgate de ninhos e filhotes em árvores', dano:'Fratura, luxação e morte', nivel:'Tolerável', medida:'Cinto de segurança com talabartes; treinamento NR-35; ASO com aptidão para altura; APR e permissão de trabalho.' },
+  queda:     { cat:'Acidente', risco:'Queda em mesmo nível e em diferentes níveis', perigo:'Terreno irregular, barranco, lama, tocos e vala de fundação', dano:'Entorse e fratura', nivel:'Baixo', medida:'Botina de segurança; atenção ao terreno; APR; direito de recusa.' },
+  quedaVeic: { cat:'Acidente', risco:'Queda em mesmo nível', perigo:'Deslocamento a pé', dano:'Entorse e fratura', nivel:'Baixo', medida:'Botina de segurança; atenção ao terreno.' },
+  transito:  { cat:'Acidente', risco:'Acidente de trânsito', perigo:'Deslocamento com o uso de veículos; rodovias e estradas de terra', dano:'Hemorragias e traumas', nivel:'Moderado', medida:'Cinto de segurança; treinamento de direção defensiva; condutor autorizado; telemetria e limite de jornada; proibido trafegar em estrada de terra à noite (após as 21 h); 4x4 com checklist.' },
+  afogamento:{ cat:'Acidente', risco:'Afogamento', perigo:'Travessia de rio e igarapé, coleta de água e deslocamento de barco', dano:'Afogamento', nivel:'Baixo', medida:'Colete salva-vidas classe III; nunca coletar sozinho; embarcação regularizada.' },
+  corte:     { cat:'Acidente', risco:'Corte e perfuração', perigo:'Uso de facão para abrir picada, ferramentas, estacas e espinhos', dano:'Ferimento, infecção e tétano', nivel:'Baixo', medida:'Luva de vaqueta e perneira; treinamento de uso do facão; vacina dT; APR.' },
+  peconha:   { cat:'Acidente', risco:'Animais peçonhentos', perigo:'Serpentes, escorpiões, aranhas, abelhas, vespas e lagartas', dano:'Hemorragias, alergias, envenenamento e morte', nivel:'Moderado', medida:'Luva de raspa ou vaqueta, botina e perneira; cambão e pinça de manejo; contenção só por pessoa treinada; direito de recusa.' },
+  peconhaVeic:{ cat:'Acidente', risco:'Animais peçonhentos', perigo:'Serpentes, escorpiões, aranhas, abelhas e vespas em paradas e áreas externas', dano:'Hemorragias, alergias, envenenamento e morte', nivel:'Tolerável', medida:'Botina e perneira; atenção ao local de parada; direito de recusa.' },
+  mordida:   { cat:'Acidente', risco:'Mordida, arranhão e ataque de animal', perigo:'Primatas, felinos, jacarés, quatis, porcos do mato e cães de propriedades', dano:'Laceração, infecção e morte', nivel:'Moderado', medida:'Luva de raspa ou vaqueta, botina e perneira; cambão, puçá e caixa de transporte; manejo só por pessoa treinada.' },
+  violencia: { cat:'Acidente', risco:'Violência e conflito', perigo:'Proprietários hostis, garimpo, roubo de equipamentos e veículo', dano:'Lesão, trauma e morte', nivel:'Baixo', medida:'Check-in diário e rota informada; não entrar em imóvel sem autorização; Starlink ou rádio em áreas isoladas.' },
+  sobrecarga:{ cat:'Psicossocial', risco:'Excesso de demanda no trabalho (sobrecarga)', perigo:'Exigências cognitivas', dano:'Transtorno mental e DORT', nivel:'Moderado', medida:'Plano de ação da avaliação de riscos psicossociais (DRPS).' },
+  mudancas:  { cat:'Psicossocial', risco:'Má gestão de mudanças organizacionais', perigo:'Insegurança laboral', dano:'Transtorno mental e DORT', nivel:'Tolerável', medida:'Plano de ação da avaliação de riscos psicossociais (DRPS); comunicação das mudanças.' },
+};
+const _rs = (...k) => k.map(x => _R[x]);
+const PGR_RISCOS_GHE = {
+  ghe01: _rs('sentado','repetitivo','sobrecarga','mudancas'),
+  ghe02: _rs('ruidoVeic','uv','bio','posturaVeic','transito','peconhaVeic','quedaVeic','violencia','sobrecarga','mudancas'),
+  ghe03: _rs('ruido','uv','quimico','bio','raiva','carrapato','postura','peso','eletrico','raio','arvore','maquina','altura','queda','transito','afogamento','corte','peconha','mordida','violencia','sobrecarga','mudancas'),
+  ghe04: _rs('ruido','uv','bio','raiva','carrapato','postura','peso','raio','arvore','maquina','queda','transito','afogamento','corte','peconha','mordida','violencia','sobrecarga','mudancas'),
+  ghe05: _rs('ruido','uv','bio','postura','peso','raio','arvore','maquina','queda','transito','afogamento','corte','peconha','mordida','violencia','sobrecarga','mudancas'),
+  ghe06: _rs('ruido','uv','bio','posturaAdm','raio','arvore','maquina','queda','eletrico','transito','afogamento','peconha','violencia','sobrecarga','mudancas'),
+  ghe07: _rs('uv','bio','posturaAdm','raio','arvore','queda','transito','afogamento','corte','peconha','violencia','sobrecarga','mudancas'),
+  ghe08: _rs('ruido','uv','bio','raiva','carrapato','postura','peso','raio','arvore','maquina','queda','transito','afogamento','corte','peconha','mordida','violencia','sobrecarga','mudancas'),
+  ghe09: _rs('ruido','uv','quimico','bio','raiva','carrapato','postura','peso','eletrico','raio','arvore','maquina','queda','transito','afogamento','corte','peconha','mordida','violencia','sobrecarga','mudancas'),
+};
+const _pgrCats = ghe => [...new Set((PGR_RISCOS_GHE[ghe] || []).map(r => r.cat))];
+
+/* -- Exames por GHE (PCMSO Rev. 01, item 19): AD=admissional (adm), A=anual (per),
+      D=demissional (dem), MRO=mudança de riscos (mud), RT=retorno ao trabalho (ret). -- */
+const _EX_CLIN = 'adm,per,dem,mud,ret', _EX_A = 'adm,per', _EX_AD = 'adm,per,dem';
+const _EX_CAMPO = { clinico:_EX_CLIN, acuidade:_EX_A, audio:_EX_A, hemograma:_EX_AD, plasmo:'adm', tipagem:'adm' };
+const PCMSO_EXAMES_GHE = {
+  ghe01: { clinico:_EX_CLIN },
+  ghe02: { clinico:_EX_CLIN, acuidade:_EX_A, glicemia:_EX_A, ecg:_EX_A, plasmo:_EX_A, hemograma:_EX_AD, tipagem:'adm' },
+  ghe03: { ..._EX_CAMPO, glicemia:_EX_A, ecg:_EX_A, eeg:_EX_A, avpsico:_EX_A, rxlombo:_EX_AD },
+  ghe04: { ..._EX_CAMPO, rxlombo:_EX_AD },
+  ghe05: { ..._EX_CAMPO, rxlombo:_EX_AD },
+  ghe06: { ..._EX_CAMPO },
+  ghe07: { ..._EX_CAMPO },
+  ghe08: { ..._EX_CAMPO },
+  ghe09: { ..._EX_CAMPO, rxlombo:_EX_AD },
+};
 
 /* -- C.A. e vencimento padrão do lote mais recente em uso, por item — usado só para
       pré-preencher sugestão na Nova Entrega de EPI (o C.A. é do modelo, não do item físico,
@@ -78013,24 +78188,38 @@ const EPI_CA_PADRAO = {
   'Capuz Balaclava': { ca: '45.749', venc: '2030-12-16' },
   'Protetor auricular': { ca: '14.470', venc: '2029-02-09' },
   'Máscara semifacial PFF2': { ca: '39.236', venc: '2029-10-16' },
+  // Itens novos do PGR Rev. 01 sem lote registrado ainda: C.A. de referência do PGR (confirmar no item entregue).
+  'Colete salva-vidas classe III': { ca: '', venc: '' },
+  'Cinto de segurança c/ talabartes': { ca: '11.653', venc: '' },
+  'Luva de vaqueta': { ca: '18.646', venc: '' },
+  'Luva de raspa': { ca: '6.722', venc: '' },
+  'Conjunto agro/herbicida hidrorrepelente': { ca: '44.029', venc: '' },
 };
 
+const _F = (nome, ghe, cbo) => ({ nome, ghe, cbo: cbo || '', riscos: _pgrCats(ghe), epis: pgrEpiKitSugerido(ghe) });
 const PGR_FUNCOES = [
-  { nome:'Auxiliar Administrativo',            ghe:'ghe01', cbo:'',        riscos:['Ergonômicos'], epis: PGR_EPI_KIT_GHE01 },
-  { nome:'Auxiliar de Campo I',                ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos','Químicos'], epis: PGR_EPI_KIT_GHE02 },
-  { nome:'Auxiliar de Campo II',               ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos','Químicos'], epis: PGR_EPI_KIT_GHE02 },
-  { nome:'Auxiliar Técnico Ambiental',         ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos','Químicos'], epis: PGR_EPI_KIT_GHE02 },
-  { nome:'Biólogo',                            ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos'], epis: PGR_EPI_KIT_GHE02.concat(['Bota cano alto (impermeável)', 'Perneiras']) },
-  { nome:'Engenheiro Agrônomo',                ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos'], epis: PGR_EPI_KIT_GHE02 },
-  { nome:'Engenheiro Florestal',               ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos'], epis: PGR_EPI_KIT_GHE02 },
-  { nome:'Geólogo',                            ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos'], epis: PGR_EPI_KIT_GHE02 },
-  { nome:'Gestor Ambiental',                   ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos','Químicos'], epis: PGR_EPI_KIT_GHE02 },
-  { nome:'Gestor em Segurança do Trabalho',    ghe:'ghe02', cbo:'214915',  riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos'], epis: PGR_EPI_KIT_GHE02 },
-  { nome:'Identificador Botânico',             ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos'], epis: PGR_EPI_KIT_GHE02.concat(['Bota cano alto (impermeável)', 'Perneiras']) },
-  { nome:'Motorista',                          ghe:'ghe03', cbo:'',        riscos:['Acidentes/Mecânicos','Biológicos','Ergonômicos','Físicos','Químicos'], epis: PGR_EPI_KIT_GHE03 },
-  { nome:'Op. Máquinas Pesadas',               ghe:'ghe03', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos','Químicos'], epis: PGR_EPI_KIT_GHE03.concat(['Capacete aba frontal', 'Protetor auricular tipo concha']) },
-  { nome:'Técnico em Meio Ambiente',           ghe:'ghe02', cbo:'',        riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos','Químicos'], epis: PGR_EPI_KIT_GHE02 },
-  { nome:'Técnico em Segurança do Trabalho',   ghe:'ghe02', cbo:'351605',  riscos:['Acidentes/Mecânicos','Ergonômicos','Físicos'], epis: PGR_EPI_KIT_GHE02 },
+  _F('Auxiliar Administrativo', 'ghe01'),
+  _F('Motorista de Veículos Leves', 'ghe02'),
+  _F('Motorista de Veículos Pesados e Coletivos', 'ghe02'),
+  _F('Auxiliar de Campo I', 'ghe09'),
+  _F('Auxiliar de Campo II', 'ghe09'),
+  _F('Auxiliar de Campo III', 'ghe09'),
+  _F('Auxiliar de Campo – Trabalho em Altura', 'ghe03'),
+  _F('Auxiliar Técnico Ambiental', 'ghe04'),
+  _F('Técnico Florestal', 'ghe04'),
+  _F('Identificador Botânico', 'ghe05'),
+  _F('Engenheiro Florestal', 'ghe06'),
+  _F('Engenheiro Ambiental', 'ghe06'),
+  _F('Gestor Ambiental', 'ghe06'),
+  _F('Técnico Ambiental', 'ghe06', '3115-05'),
+  _F('Técnico em Meio Ambiente', 'ghe06', '3115-05'),
+  _F('Técnico em Segurança do Trabalho', 'ghe06', '351605'),
+  _F('Analista de Geoprocessamento', 'ghe07'),
+  _F('Técnico em Geoprocessamento', 'ghe07'),
+  _F('Engenheiro Agrônomo', 'ghe07'),
+  _F('Geólogo', 'ghe07'),
+  _F('Biólogo', 'ghe08', '2211-05'),
+  _F('Médico Veterinário', 'ghe08'),
 ];
 // Riscos 'Químicos' acrescentados em 15/10/2026 pra 7 cargos do GHE02/03, confirmado direto no
 // PGR REV05 (145 págs.) e no PCMSO REV05 (94 págs.) assinados — comparei com as versões REV04
@@ -78078,54 +78267,15 @@ function pgrGheLabel(ghe) { return (ghe || 'ghe01').toUpperCase().replace('GHE',
 //   - valor `false`           => esse cargo NÃO faz esse exame, mesmo que o GHE dele faça.
 //   - valor { adm, per, ... } => esse cargo faz esse exame com essas flags específicas por tipo
 //                                 de ASO, mesmo que o exame esteja desligado por padrão no GHE.
-const ASO_EXCECOES_CARGO = {
-  // Gestor Ambiental é GHE02, mas não faz Acuidade Visual nem Audiometria (PCMSO pág. 43).
-  'Gestor Ambiental': { acuidade: false, audio: false },
-  // Auxiliar de Campo I/II (GHE02) fazem a bateria química completa do risco novo da REV05
-  // (óleo mineral de transformador) — confirmado direto no PCMSO REV05 (seção RISCOS QUÍMICOS e
-  // CONTROLE MÉDICO de cada cargo). Os demais cargos GHE02 "de escritório/técnicos" (Biólogo,
-  // Engenheiro Agrônomo etc.) não fazem — por isso aqui em vez de mexer no padrão do GHE02
-  // inteiro em ASO_EXAMES_TODOS. Mesma bateria do GHE03 (Motorista/Op. Máq. Pesadas), que já
-  // vem ligada direto na base (ver ASO_EXAMES_TODOS), já que são 100% dos cargos do GHE03.
-  'Auxiliar de Campo I': {
-    acidohip:  { adm:true, per:true, dem:false, mud:false, ret:false },
-    creat:     { adm:true, per:true, dem:false, mud:false, ret:false },
-    ecg:       { adm:true, per:true, dem:false, mud:false, ret:false },
-    tgo:       { adm:true, per:true, dem:false, mud:false, ret:false },
-    tgp:       { adm:true, per:true, dem:false, mud:false, ret:false },
-    potassio:  { adm:true, per:true, dem:false, mud:false, ret:false },
-    sodio:     { adm:true, per:true, dem:false, mud:false, ret:false },
-    ureia:     { adm:true, per:true, dem:false, mud:false, ret:false },
-    rxlombo:   { adm:true, per:true, dem:true,  mud:false, ret:false },
-    hemograma: { adm:true, per:true, dem:false, mud:false, ret:false },
-  },
-  'Auxiliar de Campo II': {
-    acidohip:  { adm:true, per:true, dem:false, mud:false, ret:false },
-    creat:     { adm:true, per:true, dem:false, mud:false, ret:false },
-    ecg:       { adm:true, per:true, dem:false, mud:false, ret:false },
-    tgo:       { adm:true, per:true, dem:false, mud:false, ret:false },
-    tgp:       { adm:true, per:true, dem:false, mud:false, ret:false },
-    potassio:  { adm:true, per:true, dem:false, mud:false, ret:false },
-    sodio:     { adm:true, per:true, dem:false, mud:false, ret:false },
-    ureia:     { adm:true, per:true, dem:false, mud:false, ret:false },
-    rxlombo:   { adm:true, per:true, dem:true,  mud:false, ret:false },
-    hemograma: { adm:true, per:true, dem:false, mud:false, ret:false },
-  },
-  // RX de Coluna Lombo-Sacra pro único outro cargo GHE02 que faz (Admissional+Demissional, sem
-  // Periódico — diferente de Auxiliar de Campo I/II acima, que têm Periódico).
-  'Identificador Botânico': { rxlombo: { adm:true, per:false, dem:true, mud:false, ret:false } },
-  // Motorista e Op. Máquinas Pesadas (GHE03): Hemograma sem Demissional (só Admissional+
-  // Periódico), diferente do padrão-base do Hemograma (que serve os cargos GHE02 "de
-  // escritório", esses sim com Demissional — ver ASO_EXAMES_TODOS). Confirmado direto no
-  // PCMSO REV05: nenhum dos dois cargos lista "Fazer no Demissional" pro Hemograma.
-  'Motorista':            { hemograma: { adm:true, per:true, dem:false, mud:false, ret:false } },
-  'Op. Máquinas Pesadas': { hemograma: { adm:true, per:true, dem:false, mud:false, ret:false } },
-};
+// PCMSO Rev. 01 (dez/2026): os exames são definidos por GHE em PCMSO_EXAMES_GHE — sem exceções por cargo.
+const ASO_EXCECOES_CARGO = {};
 
 // Decide se um exame deve aparecer marcado para um cargo/GHE/tipo de ASO, já considerando
 // as exceções por cargo acima. Usar SEMPRE esta função (em vez de ler e[chaveExame]/e[chaveTipo]
 // direto) tanto na montagem inicial do modal quanto na atualização ao trocar o tipo de exame.
 function asoExameAplicavel(cargoNome, exame, chaveExame, chaveTipo) {
+  const tabGhe = PCMSO_EXAMES_GHE[chaveExame];
+  if (tabGhe) { const per = tabGhe[exame.id]; return !!(per && per.split(',').includes(chaveTipo)); }
   const excecoes = ASO_EXCECOES_CARGO[cargoNome || ''];
   if (excecoes && Object.prototype.hasOwnProperty.call(excecoes, exame.id)) {
     const ov = excecoes[exame.id];
@@ -78272,7 +78422,7 @@ function gerarASO(cIdx) {
   const cargo = (colab.cargo || '').toLowerCase();
   const funcaoAtual = pgrFuncaoPorNome(colab.cargo);
   const isGHE02 = /campo|motorista|técnico|tecnico|biólogo|biologo|operacional|auxiliar|inspetor/.test(cargo);
-  const ghe = funcaoAtual ? funcaoAtual.ghe : (isGHE02 ? 'ghe02' : 'ghe01');
+  const ghe = funcaoAtual ? funcaoAtual.ghe : (isGHE02 ? 'ghe06' : 'ghe01');
 
   // Montar modal
   // Obs: valores fixos (não derivados do rótulo) — a geração anterior por regex não removia o
@@ -78322,7 +78472,7 @@ function gerarASO(cIdx) {
 
     // Nova Função (visível apenas para Mudança de Função)
     + '<div id="aso-funcao-nova-wrap" style="display:none;margin-bottom:16px;background:#fff8e6;border:1px solid #f0d894;border-radius:8px;padding:12px">'
-    + '<label style="display:block;font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#8a6d1a;margin-bottom:6px">Nova Função (conforme PGR REV05)</label>'
+    + '<label style="display:block;font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#8a6d1a;margin-bottom:6px">Nova Função (conforme PGR Rev. 01)</label>'
     + '<select id="aso-funcao-nova" onchange="asoAtualizarExames()" style="height:38px;border:1.5px solid #ddd;border-radius:8px;padding:0 12px;font-size:.85rem;width:100%">'
     + '<option value="">Selecione a função de destino...</option>'
     + PGR_FUNCOES.map(f => '<option value="' + f.nome + '">' + f.nome + ' (' + pgrGheLabel(f.ghe) + ')</option>').join('')
@@ -78381,7 +78531,7 @@ function asoContexto(colab) {
     funcaoNova = nome ? (PGR_FUNCOES.find(f => f.nome === nome) || null) : null;
   }
   const funcaoRef = funcaoNova || funcaoAtual;
-  const ghe = funcaoRef ? funcaoRef.ghe : (isGHE02Legado ? 'ghe02' : 'ghe01');
+  const ghe = funcaoRef ? funcaoRef.ghe : (isGHE02Legado ? 'ghe06' : 'ghe01');
   // Cargo usado pra resolver exceções em ASO_EXCECOES_CARGO: em Mudança de Função, usa o
   // nome oficial da função DE DESTINO (não o cargo atual do colaborador).
   const cargoNome = funcaoRef ? funcaoRef.nome : (colab.cargo || '');
@@ -78399,7 +78549,7 @@ function asoAtualizarExames() {
   const riscosBox = document.getElementById('aso-riscos-funcao');
   if (riscosBox) {
     if (ctx.isMudanca && ctx.funcaoNova) {
-      riscosBox.innerHTML = '⚠️ Riscos da função (PGR REV05): ' + ctx.funcaoNova.riscos.join(', ') + (ctx.funcaoNova.cbo ? ' · CBO ' + ctx.funcaoNova.cbo : '');
+      riscosBox.innerHTML = '⚠️ Riscos da função (PGR Rev. 01): ' + ctx.funcaoNova.riscos.join(', ') + (ctx.funcaoNova.cbo ? ' · CBO ' + ctx.funcaoNova.cbo : '');
     } else if (ctx.isMudanca) {
       riscosBox.textContent = 'Selecione a função de destino para carregar os riscos e exames do PGR.';
     }
@@ -78442,7 +78592,7 @@ async function asoGerarPDF() {
   const cpf = (seed && seed.cpf) || colab.cpf || '';
   const ctx = asoContexto(colab);
   const ghe = ctx.ghe.slice(-2); // '01' | '02' | '03'
-  const setor = ghe === '01' ? 'Administrativo' : (ghe === '03' ? 'Operacional (Condução de Veículos/Máquinas)' : 'Operacional');
+  const setor = (PGR_GHE_INFO['ghe' + ghe] || {}).setor || 'Operacional';
   const funcaoExibida = (ctx.isMudanca && ctx.funcaoNova) ? ((colab.cargo||'') + ' → ' + ctx.funcaoNova.nome) : (colab.cargo || '');
 
   // Mudança de função: atualiza o cargo do colaborador se a caixa estiver marcada
@@ -78466,37 +78616,12 @@ async function asoGerarPDF() {
     return cb && cb.checked;
   });
 
-  // Riscos
-  const riscosGHE02 = [
-    { cat:'X Acidente Mecânicos', risco:'Animais Peçonhentos', perigo:'Animal Peçonhentos da região / Picada de vetores', dano:'Hemorragias; Alergias; envenenamento.', nivel:'Tolerável' },
-    { cat:'', risco:'Queda em mesmo nível', perigo:'Deslocamento a pé / Contato Direto', dano:'Queda, escorregão.', nivel:'Tolerável' },
-    { cat:'', risco:'Choque Elétrico', perigo:'Acesso a áreas energizadas / Subestações / Contato Direto', dano:'Lesões graves e/ou fatais.', nivel:'Substancial' },
-    { cat:'', risco:'Condução de veículos em vias públicas e privadas', perigo:'Deslocamento para atividades de campo / Estradas vicinais', dano:'Lesão corporal ou perturbação funcional permanente ou temporária.', nivel:'Moderado' },
-    { cat:'X Ergonômico', risco:'Postura inadequada', perigo:'Exigência de posturas incômodas por longos períodos / Postura incorreta ao executar as atividades', dano:'Desconforto muscular', nivel:'Trivial' },
-    { cat:'', risco:'Levantamento e Transporte Manual de Peso', perigo:'Carregamento de equipamentos para trabalho em campo / Contato direto', dano:'Fadiga física, dores musculares e/ou lesões.', nivel:'Moderado' },
-    { cat:'X Físicos', risco:'Radiação não ionizante', perigo:'Radiação Solar UVA/UVB / Exposição a áreas a céu aberto', dano:'Insolação', nivel:'Trivial' },
-    { cat:'', risco:'Ruído contínuo ou intermitente', perigo:'Veículos, máquinas e equipamentos em funcionamento / Ondas Sonoras', dano:'Irritação, Stress.', nivel:'Tolerável' },
-  ];
-  const riscosGHE01 = [
-    { cat:'X Acidente Mecânicos', risco:'Queda em mesmo nível', perigo:'Deslocamento interno / Contato Direto', dano:'Queda, escorregão.', nivel:'Tolerável' },
-    { cat:'X Ergonômico', risco:'Postura inadequada', perigo:'Trabalho prolongado em posição sentada / Uso de computador', dano:'Desconforto muscular, LER/DORT', nivel:'Tolerável' },
-    { cat:'', risco:'Esforço visual', perigo:'Uso contínuo de tela de computador', dano:'Cefaleia, fadiga visual', nivel:'Trivial' },
-    { cat:'Psicossocial', risco:'Fatores psicossociais', perigo:'Pressão por resultados, prazos e demandas variáveis', dano:'Estresse, ansiedade, fadiga mental', nivel:'Moderado' },
-  ];
-  // GHE 03 — Motorista / Op. Máquinas Pesadas (conforme PGR REV05)
-  const riscosGHE03 = [
-    { cat:'X Acidente Mecânicos', risco:'Animais Peçonhentos', perigo:'Deslocamento em vias e áreas de coleta', dano:'Hemorragias; Alergias; Obstrução de traqueia.', nivel:'Tolerável' },
-    { cat:'', risco:'Condução de veículos em vias públicas e privadas', perigo:'Condução de veículo/máquina para atividades de campo', dano:'Lesões, fraturas, escoriações.', nivel:'Tolerável' },
-    { cat:'X Biológico', risco:'Vírus, Fungos e Bactérias', perigo:'Contato com resíduos e ambiente externo', dano:'Doenças endêmicas', nivel:'Trivial' },
-    { cat:'X Ergonômico', risco:'Postura inadequada', perigo:'Longos períodos ao volante ou operando máquina', dano:'Desconforto muscular, LER/DORT', nivel:'Tolerável' },
-    { cat:'X Físicos', risco:'Radiação não ionizante', perigo:'Exposição solar em rota/área externa', dano:'Insolação', nivel:'Trivial' },
-    { cat:'', risco:'Ruído contínuo ou intermitente', perigo:'Veículo/máquina em funcionamento', dano:'Irritação, Stress.', nivel:'Tolerável' },
-  ];
-  const riscos = ghe === '03' ? riscosGHE03 : (ghe === '02' ? riscosGHE02 : riscosGHE01);
+  // Riscos — PGR/PCMSO Rev. 01 (dez/2026), por GHE
+  const riscos = (PGR_RISCOS_GHE['ghe' + ghe] || []).map((r, i, a) => ({ cat: (i === 0 || a[i - 1].cat !== r.cat) ? 'X ' + r.cat : '', risco: r.risco, perigo: r.perigo, dano: r.dano, nivel: r.nivel }));
 
   let riscosHtml = '';
   riscos.forEach(r => {
-    const nivelColor = r.nivel==='Substancial'?'#dc2626':r.nivel==='Moderado'?'#d97706':r.nivel==='Tolerável'?'#1d4ed8':'#16a34a';
+    const nivelColor = (r.nivel==='Substancial'||r.nivel==='Significativo')?'#dc2626':r.nivel==='Moderado'?'#d97706':r.nivel==='Tolerável'?'#1d4ed8':'#16a34a';
     riscosHtml += '<tr>'
       + '<td style="font-weight:700;font-size:9px;background:#f5f5f5;border-right:1px solid #ccc;white-space:nowrap">' + r.cat + '</td>'
       + '<td>' + r.risco + '</td><td>' + r.perigo + '</td><td>' + r.dano + '</td>'
@@ -78576,12 +78701,12 @@ async function asoGerarPDF() {
     + '<tr>'
     + '<td class="logo-cell" rowspan="5"><img src="' + ASO_LOGO_B64 + '" style="width:100%;max-width:110px;height:auto;object-fit:contain" alt="Logo Expedian"></td>'
     + '<td class="titulo-cell">ATESTADO SAÚDE OCUPACIONAL - ASO</td>'
-    + '<td class="codigo-cell">Código: EXP-SGI-REG-SS-01</td>'
+    + '<td class="codigo-cell">Código: EXP-SGI-REG-SST-03</td>'
     + '</tr>'
     + '<tr><td>Elaborado por: Tiago Tavares</td><td>Emissão Inicial: 01/05/2025</td></tr>'
-    + '<tr><td>Aprovação: Diretoria</td><td>Revisão: 02</td></tr>'
-    + '<tr><td>Setor: SST</td><td>Data Revisão: 06/11/2026</td></tr>'
-    + '<tr><td>Nº ASO: ' + numeroAso + '</td><td>Próxima Revisão: 06/11/2027</td></tr>'
+    + '<tr><td>Aprovação: Diretoria</td><td>Revisão: 03</td></tr>'
+    + '<tr><td>Setor: SST</td><td>Data Revisão: 31/12/2026</td></tr>'
+    + '<tr><td>Nº ASO: ' + numeroAso + '</td><td>Próxima Revisão: 31/12/2027</td></tr>'
     + '</tbody></table>'
     + '</td></tr></thead>'
 
@@ -78619,7 +78744,7 @@ async function asoGerarPDF() {
       ).join('')
     + '</div></div>'
 
-    + '<div class="section"><div class="sec-title">Riscos Ocupacionais (Conforme PGR REV05 — GHE ' + ghe + ')</div>'
+    + '<div class="section"><div class="sec-title">Riscos Ocupacionais (Conforme PGR Rev. 01 — GHE ' + ghe + ')</div>'
     + '<table><thead><tr>'
     + '<th style="width:100px">Agentes</th><th>Risco</th><th>Perigos</th><th>Possíveis Danos</th><th style="width:76px;text-align:center">Nível do Risco</th>'
     + '</tr></thead><tbody>' + riscosHtml + '</tbody></table></div>'
@@ -78663,7 +78788,7 @@ async function asoGerarPDF() {
 
     + '<div class="obs-bar">Observação: ' + obs + '</div>'
     + '<div style="text-align:center;font-size:7px;color:#bbb;margin:6px 0 0">'
-    + 'Gerado pelo APP Expedian em ' + hoje + ' · PCMSO REV05 · PGR REV05 · Nº ASO ' + numeroAso
+    + 'Gerado pelo APP Expedian em ' + hoje + ' · ' + PGR_REV_LABEL + ' · Nº ASO ' + numeroAso
     + '</div>'
 
     + '</td></tr></tbody></table>'
@@ -78779,8 +78904,8 @@ function gerarEPI(cIdx) {
   _epiColabIdx = cIdx;
 
   const funcao = pgrFuncaoPorNome(colab.cargo);
-  const ghe = funcao ? funcao.ghe : 'ghe02';
-  const sugestoes = (funcao && funcao.epis) || PGR_EPI_KIT_GHE02;
+  const ghe = funcao ? funcao.ghe : 'ghe06';
+  const sugestoes = (funcao && funcao.epis) || pgrEpiKitSugerido('ghe06');
   const jaTemEntregaAnterior = gdEpiObter(colab.id).entregas.length > 0;
   if (jaTemEntregaAnterior) {
     // Colaborador já recebeu o kit completo antes — a Nova Entrega aqui é reposição/complemento,
@@ -78797,7 +78922,7 @@ function gerarEPI(cIdx) {
 
   const seed = GD_SEED_COLABORADORES.find(s => s.nome.toLowerCase() === colab.nome.toLowerCase());
   const cpf = (seed && seed.cpf) || colab.cpf || '';
-  const nr10Sugerido = ghe === 'ghe02' || ghe === 'ghe03';
+  const nr10Sugerido = ['ghe03', 'ghe06', 'ghe09'].includes(ghe); // GHEs com risco de choque/arco elétrico no PGR Rev. 01
 
   const modal = document.getElementById('modal-epi');
   if (modal) modal.remove();
@@ -78816,7 +78941,7 @@ function gerarEPI(cIdx) {
     + '<div style="background:#fff8e6;border:1px solid #f0d894;border-radius:8px;padding:10px 12px;margin-bottom:16px;font-size:.78rem;color:#8a6d1a">'
     + (jaTemEntregaAnterior
         ? 'Esse colaborador já tem entrega(s) registrada(s) — <strong>essa tela começa vazia</strong>, adicione só o(s) item(ns) que estão sendo entregues agora (reposição/complemento). Digite a descrição pra ver sugestões com C.A./validade padrão, ou ajuste na mão.'
-        : 'Kit completo sugerido automaticamente a partir da função (' + (colab.cargo||'—') + ') e dos riscos mapeados no PGR REV05, com C.A. e validade pré-preenchidos pelo lote mais recente usado na empresa. <strong>Confira sempre no item físico entregue</strong> — se for de um lote diferente, ajuste o C.A./validade da linha.')
+        : 'Kit completo sugerido automaticamente a partir da função (' + (colab.cargo||'—') + ') e dos riscos mapeados no PGR Rev. 01, com C.A. e validade pré-preenchidos pelo lote mais recente usado na empresa. <strong>Confira sempre no item físico entregue</strong> — se for de um lote diferente, ajuste o C.A./validade da linha.')
     + ' Ajuste itens, quantidades ou remova/adicione linhas conforme o que for realmente entregue. '
     + '<strong>Isso soma uma nova entrega ao histórico do colaborador — nada do que já foi registrado antes é apagado.</strong> Pra devolução ou troca de um item já entregue, use o botão "🔄 Devolução/Troca" na lista de colaboradores.'
     + '</div>'
@@ -78884,7 +79009,7 @@ function epiConstruirHtml(colab, opts) {
   const seed = GD_SEED_COLABORADORES.find(s => s.nome.toLowerCase() === colab.nome.toLowerCase());
   const cpf = (seed && seed.cpf) || colab.cpf || '';
   const funcao = pgrFuncaoPorNome(colab.cargo);
-  const ghe = funcao ? funcao.ghe.slice(-2) : '02';
+  const ghe = funcao ? funcao.ghe.slice(-2) : '06';
   const incluirNr10 = !!opts.incluirNr10;
   const obs = opts.obs || '';
   const hist = gdEpiObter(colab.id);
@@ -78959,10 +79084,10 @@ function epiConstruirHtml(colab, opts) {
     + '<tr>'
     + '<td class="logo-cell" rowspan="5"><img src="' + ASO_LOGO_B64 + '" style="width:100%;max-width:110px;height:auto;object-fit:contain" alt="Logo Expedian"></td>'
     + '<td class="titulo-cell">FICHA DE CONTROLE DE EPI</td>'
-    + '<td class="codigo-cell">Código: EXP-SGI-REG-SS-EPI-01</td>'
+    + '<td class="codigo-cell">Código: EXP-SGI-FOR-SST-01</td>'
     + '</tr>'
     + '<tr><td>Elaborado por: Tiago Tavares</td><td>Emissão Inicial: 07/08/2026</td></tr>'
-    + '<tr><td>Aprovação: Diretoria</td><td>Revisão: 00</td></tr>'
+    + '<tr><td>Aprovação: Diretoria</td><td>Revisão: 01 (31/12/2026)</td></tr>'
     + '<tr><td>Setor: SST</td><td>Base normativa: NR-06' + (incluirNr10?' / NR-10':'') + '</td></tr>'
     + '<tr><td>Nº Ficha: ' + numeroEpi + '</td><td>Data de emissão: ' + hoje + '</td></tr>'
     + '</tbody></table>'
@@ -79062,7 +79187,7 @@ function epiConstruirHtml(colab, opts) {
 
     + (obs ? '<div class="obs-bar">Observação: ' + obs + '</div>' : '')
     + '<div style="text-align:center;font-size:7px;color:#bbb;margin:6px 0 0">'
-    + 'Gerado pelo APP Expedian em ' + hoje + ' · PGR REV05 · GHE ' + ghe + ' · Nº Ficha ' + numeroEpi
+    + 'Gerado pelo APP Expedian em ' + hoje + ' · ' + PGR_REV_LABEL + ' · GHE ' + ghe + ' · Nº Ficha ' + numeroEpi
     + '</div>'
 
     + '</td></tr></tbody></table>'
@@ -79451,12 +79576,13 @@ function osPgrConstruirHtml(colab, funcao) {
   const riscos = funcao.riscos || [];
   const epis = funcao.epis || [];
 
-  const linhasRiscos = riscos.map(r => {
-    const info = PGR_RISCO_INFO[r] || { desc: '—', medida: 'Uso dos EPIs indicados e cumprimento dos procedimentos de segurança.' };
-    return '<tr><td style="font-weight:700;white-space:nowrap">' + r + '</td><td>' + info.desc + '</td><td>' + info.medida + '</td></tr>';
-  }).join('') || '<tr><td colspan="3" style="text-align:center;color:#999">Nenhum risco específico cadastrado para esta função.</td></tr>';
-
-  const listaEpis = epis.length ? ('<ul class="decl">' + epis.map(e => '<li>' + e + '</li>').join('') + '</ul>') : '<p style="font-size:9.5px">Sem EPI específico cadastrado para esta função.</p>';
+  const riscosDet = PGR_RISCOS_GHE[funcao.ghe] || [];
+  const linhasRiscos = riscosDet.map((r, i, a) => '<tr><td style="font-weight:700;white-space:nowrap">' + ((i === 0 || a[i - 1].cat !== r.cat) ? r.cat : '') + '</td><td><b>' + r.risco + '</b> — ' + r.perigo + '. Possíveis danos: ' + r.dano + ' (risco ' + r.nivel.toLowerCase() + ').</td><td>' + r.medida + '</td></tr>').join('')
+    || '<tr><td colspan="3" style="text-align:center;color:#999">Nenhum risco específico cadastrado para esta função.</td></tr>';
+  const episGhe = PGR_EPI_GHE[funcao.ghe] || [];
+  const listaEpis = episGhe.length
+    ? ('<table><thead><tr><th>EPI</th><th style="width:110px">Uso</th></tr></thead><tbody>' + episGhe.map(e => '<tr><td>' + e[0] + '</td><td>' + (e[1] === 'O' ? 'Obrigatório' : 'Quando a atividade exigir') + '</td></tr>').join('') + '</tbody></table>')
+    : '<p style="font-size:9.5px">Sem EPI específico cadastrado para esta função.</p>';
 
   return '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Ordem de Serviço — ' + colab.nome + '</title>'
     + ASO_FONT_CSS
@@ -79503,10 +79629,10 @@ function osPgrConstruirHtml(colab, funcao) {
     + '<tr>'
     + '<td class="logo-cell" rowspan="5"><img src="' + ASO_LOGO_B64 + '" style="width:100%;max-width:110px;height:auto;object-fit:contain" alt="Logo Expedian"></td>'
     + '<td class="titulo-cell">ORDEM DE SERVIÇO — NR-01</td>'
-    + '<td class="codigo-cell">Código: EXP-SGI-REG-SS-02</td>'
+    + '<td class="codigo-cell">Código: EXP-SGI-FOR-SST-02</td>'
     + '</tr>'
-    + '<tr><td>Elaborado por: Tiago Tavares</td><td>Emissão Inicial: ' + hoje + '</td></tr>'
-    + '<tr><td>Aprovação: Diretoria</td><td>Revisão: 00</td></tr>'
+    + '<tr><td>Elaborado por: Tiago Tavares</td><td>Emissão Inicial: 19/08/2026</td></tr>'
+    + '<tr><td>Aprovação: Diretoria</td><td>Revisão: 01 (31/12/2026)</td></tr>'
     + '<tr><td>Setor: SST</td><td>Base normativa: NR-01, item 1.4.4.1</td></tr>'
     + '<tr><td>GHE: ' + pgrGheLabel(funcao.ghe) + '</td><td>Data de emissão: ' + hoje + '</td></tr>'
     + '</tbody></table>'
@@ -79541,10 +79667,10 @@ function osPgrConstruirHtml(colab, funcao) {
     + '<div class="field"><label>GHE (PGR)</label><span>' + pgrGheLabel(funcao.ghe) + '</span></div>'
     + '</div></div>'
 
-    + '<div class="section"><div class="sec-title">Riscos Identificados na Função (conforme PGR)</div>'
+    + '<div class="section"><div class="sec-title">Riscos Identificados na Função (conforme PGR Rev. 01 — ' + pgrGheLabel(funcao.ghe) + ')</div>'
     + '<table><thead><tr><th style="width:120px">Risco</th><th>Descrição</th><th>Medidas de Prevenção/Controle</th></tr></thead><tbody>' + linhasRiscos + '</tbody></table></div>'
 
-    + '<div class="section"><div class="sec-title">Equipamentos de Proteção Individual (EPI) Exigidos</div>'
+    + '<div class="section"><div class="sec-title">Equipamentos de Proteção Individual (EPI) — conforme PGR Rev. 01, item 20</div>'
     + '<div class="sec-body">' + listaEpis + '</div></div>'
 
     + '<div class="section"><div class="sec-title">Procedimentos e Obrigações do Colaborador</div>'
@@ -79571,7 +79697,7 @@ function osPgrConstruirHtml(colab, funcao) {
     + '</div></div>'
 
     + '<div style="text-align:center;font-size:7px;color:#bbb;margin:6px 0 0">'
-    + 'Gerado pelo APP Expedian em ' + hoje + ' · PGR REV05 · GHE ' + pgrGheLabel(funcao.ghe)
+    + 'Gerado pelo APP Expedian em ' + hoje + ' · ' + PGR_REV_LABEL + ' · ' + pgrGheLabel(funcao.ghe)
     + '</div>'
 
     + '</td></tr></tbody></table>'
