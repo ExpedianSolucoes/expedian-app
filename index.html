@@ -34758,16 +34758,36 @@ function chatMeuEmail() {
 
 function chatHtmlTab() {
   return `
-  <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
-    <div class="form-card" style="width:260px;flex-shrink:0;max-height:600px;overflow-y:auto;padding:10px">
+  <style>
+    .chat-wrap{display:flex;gap:16px;width:100%;max-width:none;align-items:stretch}
+    .chat-wrap .form-card{max-width:none}
+    .chat-lista{width:320px;flex-shrink:0;height:calc(100vh - 190px);min-height:420px;overflow-y:auto;padding:10px}
+    .chat-conv{flex:1;min-width:0;display:flex;flex-direction:column;height:calc(100vh - 190px);min-height:420px;padding:0;overflow:hidden}
+    .chat-voltar{display:none;background:none;border:none;font-size:1.2rem;cursor:pointer;padding:0 8px 0 0;color:inherit}
+    @media (max-width:760px){
+      .chat-wrap{gap:0}
+      .chat-lista{width:100%;height:calc(100vh - 150px)}
+      .chat-conv{width:100%;height:calc(100vh - 140px);min-height:0}
+      .chat-anexo-img{max-width:70vw}
+      .chat-wrap.em-conversa .chat-lista{display:none}
+      .chat-wrap:not(.em-conversa) .chat-conv{display:none}
+      .chat-voltar{display:inline-block}
+    }
+    .chat-anexo-img{max-width:240px;max-height:240px;border-radius:10px;display:block;cursor:pointer;background:rgba(0,0,0,.06);min-width:120px;min-height:80px;object-fit:cover}
+  </style>
+  <div class="chat-wrap" id="chat-wrap">
+    <div class="form-card chat-lista">
       <div id="chat-lista-conversas"><div style="color:var(--text-muted);font-size:.82rem;padding:10px">Carregando...</div></div>
     </div>
-    <div class="form-card" style="flex:1;min-width:280px;display:flex;flex-direction:column;height:600px;padding:0;overflow:hidden">
-      <div style="padding:14px 16px;border-bottom:1px solid var(--border);font-weight:700" id="chat-titulo-conversa">🌐 Grupo (Todos)</div>
+    <div class="form-card chat-conv">
+      <div style="padding:12px 16px;border-bottom:1px solid var(--border);font-weight:700;display:flex;align-items:center"><button class="chat-voltar" onclick="chatVoltarLista()" title="Voltar">←</button><span id="chat-titulo-conversa">🌐 Grupo (Todos)</span></div>
       <div id="chat-thread" style="flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column"><div style="color:var(--text-muted);font-size:.82rem">Carregando...</div></div>
-      <div style="padding:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-shrink:0">
-        <input type="text" id="chat-input-texto" placeholder="Digite sua mensagem..." autocomplete="off" style="flex:1;padding:10px 14px;border-radius:20px;border:1px solid var(--border);outline:none" onkeydown="if(event.key==='Enter'){event.preventDefault();chatEnviarMensagem();}">
-        <button class="btn-primary" style="border-radius:50%;width:42px;height:42px;padding:0;flex-shrink:0;font-size:1.1rem" onclick="chatEnviarMensagem()" title="Enviar">➤</button>
+      <div id="chat-anexo-preview" style="display:none;padding:6px 12px;border-top:1px solid var(--border);font-size:.75rem"></div>
+      <div style="padding:10px 12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-shrink:0;align-items:center">
+        <input type="file" id="chat-input-anexo" accept="image/*,application/pdf" style="display:none" onchange="chatEscolherAnexo(this)">
+        <button class="btn-secondary" style="border-radius:50%;width:40px;height:40px;padding:0;flex-shrink:0;font-size:1.05rem" onclick="document.getElementById('chat-input-anexo').click()" title="Anexar foto ou PDF">📎</button>
+        <input type="text" id="chat-input-texto" placeholder="Digite sua mensagem..." autocomplete="off" style="flex:1;min-width:0;padding:10px 14px;border-radius:20px;border:1px solid var(--border);outline:none" onkeydown="if(event.key==='Enter'){event.preventDefault();chatEnviarMensagem();}">
+        <button class="btn-primary" id="chat-btn-enviar" style="border-radius:50%;width:42px;height:42px;padding:0;flex-shrink:0;font-size:1.1rem" onclick="chatEnviarMensagem()" title="Enviar">➤</button>
       </div>
     </div>
   </div>`;
@@ -34781,31 +34801,54 @@ async function chatAbrirTab() {
     return;
   }
   if (!window._maChatConversa) window._maChatConversa = { tipo: 'grupo', email: '', nome: 'Grupo (Todos)' };
+  // No celular abre na lista; se veio de um aviso (conversa escolhida), já abre a conversa.
+  if (window._chatAbrirDireto) { const w = document.getElementById('chat-wrap'); if (w) w.classList.add('em-conversa'); window._chatAbrirDireto = false; }
+  window._chatAssinatura = '';
   await chatCarregarERenderizar();
   if (_chatRefreshTimer) clearInterval(_chatRefreshTimer);
   _chatRefreshTimer = setInterval(() => {
     if (currentPage === 'chat') {
-      chatCarregarERenderizar(true);
+      if (!document.hidden) chatCarregarERenderizar(true);
     } else if (_chatRefreshTimer) {
       clearInterval(_chatRefreshTimer);
       _chatRefreshTimer = null;
     }
-  }, 10000);
+  }, 5000);
+}
+
+function _chatAssinaturaDe(msgs) {
+  return msgs.length + '|' + msgs.map(m => m.Id + ':' + (m.LidoPor || []).length).join(',');
 }
 
 async function chatCarregarERenderizar(silencioso) {
   try {
-    const msgs = await dbLer('ChatMensagens') || [];
+    // Sempre a versão mais nova do arquivo (sem a cópia guardada de 20s).
+    const { lista, sucesso } = await dbLerComEtag('ChatMensagens', true);
+    if (!sucesso) { if (!silencioso) showToast('⚠️ Erro ao carregar o chat.'); return; }
+    const msgs = (lista || []).concat((window._chatPendentes || []).filter(p => !(lista || []).some(m => m._cid && m._cid === p._cid)));
+    const assin = _chatAssinaturaDe(msgs);
     window._chatMensagensCache = msgs;
+    if (assin === window._chatAssinatura && silencioso) return; // nada mudou: não redesenha (não pula a rolagem)
+    window._chatAssinatura = assin;
     chatRenderConversas();
     chatRenderThread();
     if (window._maChatConversa) await chatMarcarLidasConversaAtiva();
+    chatChecarParaSino();
   } catch(e) { if (!silencioso) showToast('⚠️ Erro ao carregar o chat.'); }
 }
 
 function chatListaContatos() {
   const meuEmail = chatMeuEmail();
-  return Object.keys(users).filter(e => e !== meuEmail).map(e => users[e])
+  // Uma pessoa só por nome (quem tem e-mail antigo e corporativo aparecia 2x):
+  // fica o e-mail corporativo @expediansolucoes.com.br.
+  const porNome = {};
+  Object.keys(users).filter(e => e !== meuEmail).forEach(e => {
+    const u = Object.assign({}, users[e], { email: e });
+    const k = String(u.name || e).trim().toLowerCase();
+    const atual = porNome[k];
+    if (!atual || (!/@expediansolucoes\.com\.br$/i.test(atual.email) && /@expediansolucoes\.com\.br$/i.test(e))) porNome[k] = u;
+  });
+  return Object.values(porNome).filter(u => String(u.name || '').trim().toLowerCase() !== String((window._currentUser && window._currentUser.name) || '').trim().toLowerCase())
     .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 }
 
@@ -34851,19 +34894,86 @@ function chatRenderConversas() {
 
 function chatSelecionarGrupo() {
   window._maChatConversa = { tipo: 'grupo', email: '', nome: 'Grupo (Todos)' };
+  const w = document.getElementById('chat-wrap'); if (w) w.classList.add('em-conversa');
   chatRenderConversas();
-  chatRenderThread();
+  chatRenderThread(true);
   chatMarcarLidasConversaAtiva();
 }
 
 function chatSelecionarIndividual(email, nome) {
   window._maChatConversa = { tipo: 'individual', email: email, nome: nome };
+  const w = document.getElementById('chat-wrap'); if (w) w.classList.add('em-conversa');
   chatRenderConversas();
-  chatRenderThread();
+  chatRenderThread(true);
   chatMarcarLidasConversaAtiva();
 }
 
-function chatRenderThread() {
+function chatVoltarLista() {
+  const w = document.getElementById('chat-wrap'); if (w) w.classList.remove('em-conversa');
+}
+
+/* -- Anexos (foto ou PDF): ficam em Dados Operacionais/Chat/Anexos no OneDrive;
+   a mensagem guarda só a referência (id/driveId). Foto é reduzida para no
+   máximo 1600 px antes de enviar; PDF até 15 MB. -- */
+window._chatAnexoUrlCache = window._chatAnexoUrlCache || {};
+function _chatEsc(t) { return String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function chatEscolherAnexo(input) {
+  const f = input.files && input.files[0];
+  input.value = '';
+  if (!f) return;
+  const ehImg = /^image\//.test(f.type), ehPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+  if (!ehImg && !ehPdf) { showToast('⚠️ Só dá para anexar foto ou PDF.'); return; }
+  if (ehPdf && f.size > 15 * 1024 * 1024) { showToast('⚠️ PDF muito grande (máximo 15 MB).'); return; }
+  window._chatAnexoSel = { file: f, tipo: ehImg ? 'imagem' : 'pdf' };
+  const pv = document.getElementById('chat-anexo-preview');
+  if (pv) { pv.style.display = 'block'; pv.innerHTML = (ehImg ? '🖼️ ' : '📄 ') + _chatEsc(f.name) + ' <span style="color:var(--text-muted)">(' + Math.round(f.size / 1024) + ' KB)</span> <a href="#" onclick="window._chatAnexoSel=null;this.parentNode.style.display=\'none\';return false" style="margin-left:8px">✕ remover</a> <span style="color:var(--text-muted);margin-left:8px">— escreva uma legenda (opcional) e toque em ➤</span>'; }
+  const inp = document.getElementById('chat-input-texto'); if (inp) inp.focus();
+}
+function _chatReduzirFoto(file) {
+  return new Promise((resolve) => {
+    const rd = new FileReader();
+    rd.onload = e => {
+      const img = new Image();
+      img.onload = () => {
+        const MAX = 1600; let w = img.width, h = img.height;
+        if (w > MAX || h > MAX) { const k = MAX / Math.max(w, h); w = Math.round(w * k); h = Math.round(h * k); }
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0, w, h);
+        cv.toBlob(b => resolve(b || file), 'image/jpeg', 0.82);
+      };
+      img.onerror = () => resolve(file);
+      img.src = e.target.result;
+    };
+    rd.onerror = () => resolve(file);
+    rd.readAsDataURL(file);
+  });
+}
+async function _chatBaixarAnexo(an) {
+  const chave = an.driveId + '/' + an.id;
+  if (window._chatAnexoUrlCache[chave]) return window._chatAnexoUrlCache[chave];
+  const token = await getOneDriveToken(); if (!token) return null;
+  const r = await fetch('https://graph.microsoft.com/v1.0/drives/' + an.driveId + '/items/' + an.id + '/content', { headers: { 'Authorization': 'Bearer ' + token } });
+  if (!r.ok) return null;
+  const url = URL.createObjectURL(await r.blob());
+  window._chatAnexoUrlCache[chave] = url;
+  return url;
+}
+async function chatAbrirAnexo(driveId, id) {
+  const w = window.open('', '_blank');
+  const url = await _chatBaixarAnexo({ driveId, id });
+  if (!url) { if (w) w.close(); showToast('⚠️ Não consegui abrir o anexo.'); return; }
+  if (w) w.location.href = url; else window.open(url, '_blank');
+}
+function _chatCarregarImagensVisiveis() {
+  document.querySelectorAll('img[data-chat-anexo]').forEach(async img => {
+    if (img.dataset.ok) return; img.dataset.ok = '1';
+    const [driveId, id] = img.dataset.chatAnexo.split('|');
+    const url = await _chatBaixarAnexo({ driveId, id });
+    if (url) img.src = url; else img.alt = 'Foto indisponível';
+  });
+}
+
+function chatRenderThread(forcarRolagem) {
   const el = document.getElementById('chat-thread');
   const titulo = document.getElementById('chat-titulo-conversa');
   if (!el) return;
@@ -34879,32 +34989,52 @@ function chatRenderThread() {
     visiveis = msgs.filter(m => m.Tipo === 'individual' && m.ConversaId === chave);
   }
   visiveis = visiveis.slice().sort((a, b) => (a.Id || 0) - (b.Id || 0));
+  const pertoDoFim = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
 
   if (!visiveis.length) {
     el.innerHTML = '<div style="color:var(--text-muted);font-size:.82rem;text-align:center;padding:30px 10px;margin:auto">Nenhuma mensagem ainda. Diga oi! 👋</div>';
     return;
   }
+  const totalGrupo = Math.max(0, Object.keys(users || {}).length - 1);
   el.innerHTML = visiveis.map(m => {
     const minha = (m.DeEmail || '').toLowerCase() === meuEmail;
     const hora = m.Created ? new Date(m.Created).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-    const textoEsc = (m.Texto || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const textoEsc = _chatEsc(m.Texto);
+    let anexo = '';
+    if (m.Anexo && m.Anexo.id) {
+      anexo = m.Anexo.tipo === 'imagem'
+        ? `<img class="chat-anexo-img" data-chat-anexo="${_chatEsc(m.Anexo.driveId)}|${_chatEsc(m.Anexo.id)}" alt="Carregando foto..." onclick="chatAbrirAnexo('${_chatEsc(m.Anexo.driveId)}','${_chatEsc(m.Anexo.id)}')">`
+        : `<a href="#" onclick="chatAbrirAnexo('${_chatEsc(m.Anexo.driveId)}','${_chatEsc(m.Anexo.id)}');return false" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.18);color:inherit;text-decoration:none;border:1px solid rgba(0,0,0,.08)">📄 <span style="word-break:break-all">${_chatEsc(m.Anexo.nomeOriginal || m.Anexo.nome || 'arquivo.pdf')}</span></a>`;
+    } else if (m.Anexo && m.Anexo.enviando) {
+      anexo = `<div style="font-size:.75rem;opacity:.8">⏳ Enviando ${m.Anexo.tipo === 'imagem' ? 'foto' : 'PDF'}...</div>`;
+    }
+    let status = '';
+    if (minha) {
+      if (m._pendente) status = ' · 🕓 enviando';
+      else if (m._falhou) status = ' · ⚠️ não enviada';
+      else if (m.Tipo === 'grupo') { const n = (m.LidoPor || []).filter(e => e !== meuEmail).length; status = n ? ` · <span style="color:#2b7de9">✓✓ lido por ${n}${totalGrupo ? '/' + totalGrupo : ''}</span>` : ' · ✓ enviado'; }
+      else status = (m.LidoPor || []).includes((m.ParaEmail || '').toLowerCase()) ? ' · <span style="color:#2b7de9">✓✓ lido</span>' : ' · ✓ enviado';
+    }
     return `<div style="display:flex;flex-direction:column;align-items:${minha ? 'flex-end' : 'flex-start'};margin-bottom:10px">
-      ${!minha && conv.tipo === 'grupo' ? `<div style="font-size:.66rem;font-weight:700;color:var(--text-muted);margin-bottom:2px;margin-left:4px">${m.DeNome || m.DeEmail || ''}</div>` : ''}
-      <div style="max-width:75%;padding:8px 12px;border-radius:14px;font-size:.85rem;line-height:1.4;white-space:pre-wrap;word-break:break-word;background:${minha ? 'var(--green-main)' : 'var(--surface2)'};color:${minha ? '#fff' : 'inherit'}">${textoEsc}</div>
-      <div style="font-size:.6rem;color:var(--text-muted);margin-top:2px">${hora}</div>
+      ${!minha && conv.tipo === 'grupo' ? `<div style="font-size:.66rem;font-weight:700;color:var(--text-muted);margin-bottom:2px;margin-left:4px">${_chatEsc(m.DeNome || m.DeEmail || '')}</div>` : ''}
+      <div style="max-width:78%;padding:8px 12px;border-radius:14px;font-size:.85rem;line-height:1.4;white-space:pre-wrap;word-break:break-word;display:flex;flex-direction:column;gap:6px;background:${minha ? 'var(--green-main)' : 'var(--surface2)'};color:${minha ? '#fff' : 'inherit'}">${anexo}${textoEsc ? '<div>' + textoEsc + '</div>' : ''}</div>
+      <div style="font-size:.6rem;color:var(--text-muted);margin-top:2px">${hora}${status}</div>
     </div>`;
   }).join('');
-  setTimeout(() => { if (el) el.scrollTop = el.scrollHeight; }, 30);
+  _chatCarregarImagensVisiveis();
+  if (forcarRolagem || pertoDoFim) setTimeout(() => { if (el) el.scrollTop = el.scrollHeight; }, 30);
 }
 
 async function chatEnviarMensagem() {
   const input = document.getElementById('chat-input-texto');
   const texto = (input ? input.value : '').trim();
-  if (!texto) return;
+  const anexoSel = window._chatAnexoSel || null;
+  if (!texto && !anexoSel) return;
   const meuEmail = chatMeuEmail();
   const meuNome = (window._currentUser && window._currentUser.name) || '';
   if (!meuEmail) { showToast('⚠️ Sessão sem e-mail identificado.'); return; }
   const conv = window._maChatConversa || { tipo: 'grupo' };
+  const cid = 'c' + Date.now() + Math.random().toString(36).slice(2, 6);
   const dados = {
     Tipo: conv.tipo === 'grupo' ? 'grupo' : 'individual',
     DeEmail: meuEmail, DeNome: meuNome,
@@ -34912,37 +35042,61 @@ async function chatEnviarMensagem() {
     ConversaId: conv.tipo === 'grupo' ? 'grupo' : chatConversaId(meuEmail, conv.email),
     Texto: texto,
     LidoPor: [meuEmail],
+    _cid: cid,
   };
-  input.value = '';
-  input.focus();
-  const ok = await dbInserir('ChatMensagens', dados);
-  if (!ok) { showToast('❌ Erro ao enviar a mensagem.'); return; }
+  // Aparece na hora na tela (com "enviando"), antes de confirmar no OneDrive.
+  const pend = Object.assign({}, dados, { Id: Date.now(), Created: new Date().toISOString(), _pendente: true, Anexo: anexoSel ? { tipo: anexoSel.tipo, enviando: true } : undefined });
+  window._chatPendentes = (window._chatPendentes || []).concat([pend]);
+  window._chatMensagensCache = (window._chatMensagensCache || []).concat([pend]);
+  if (input) { input.value = ''; input.focus(); }
+  window._chatAnexoSel = null;
+  const pv = document.getElementById('chat-anexo-preview'); if (pv) pv.style.display = 'none';
+  chatRenderThread(true);
+  try {
+    if (anexoSel) {
+      const blob = anexoSel.tipo === 'imagem' ? await _chatReduzirFoto(anexoSel.file) : anexoSel.file;
+      const ext = anexoSel.tipo === 'imagem' ? '.jpg' : '.pdf';
+      const nomeArq = 'Chat_' + new Date().toISOString().slice(0, 10) + '_' + Date.now() + ext;
+      const up = await uploadParaOneDrive(blob, OD_FOLDERS.chatAnexos, nomeArq, { retornarNome: true, conflictBehavior: 'rename' });
+      if (!up || !up.id) throw new Error('upload do anexo falhou');
+      dados.Anexo = { tipo: anexoSel.tipo, nome: up.nome, nomeOriginal: anexoSel.file.name, id: up.id, driveId: up.driveId, tamanho: blob.size };
+    }
+    const ok = await dbInserir('ChatMensagens', dados);
+    if (!ok) throw new Error('falha ao gravar');
+    window._chatPendentes = (window._chatPendentes || []).filter(p => p._cid !== cid);
+  } catch (e) {
+    console.warn('[Chat] envio falhou', e);
+    window._chatPendentes = (window._chatPendentes || []).filter(p => p._cid !== cid);
+    pend._pendente = false; pend._falhou = true;
+    showToast('❌ Não consegui enviar a mensagem' + (anexoSel ? ' com o anexo' : '') + '. Confira a internet e tente de novo.');
+    chatRenderThread(true);
+    return;
+  }
+  window._chatAssinatura = '';
   await chatCarregarERenderizar(true);
 }
 
-/* -- Marca como lidas (LidoPor) todas as mensagens não lidas da conversa
-   aberta no momento. Um dbAtualizar por mensagem (não há como fazer em lote
-   com a API de tabela única do app) — volume esperado é baixo o suficiente
-   pra não pesar. -- */
+/* -- Marca como lidas todas as mensagens não lidas da conversa aberta, numa
+   única gravação (com nova tentativa se outra pessoa gravou ao mesmo tempo). -- */
 async function chatMarcarLidasConversaAtiva() {
   const meuEmail = chatMeuEmail();
   if (!meuEmail || !window._maChatConversa) return;
+  if (document.hidden) return;
   const conv = window._maChatConversa;
   const chave = conv.tipo === 'grupo' ? 'grupo' : chatConversaId(meuEmail, conv.email);
   const msgs = window._chatMensagensCache || [];
   const naoLidas = msgs.filter(m => {
     const chaveM = m.Tipo === 'grupo' ? 'grupo' : m.ConversaId;
-    return chaveM === chave && (m.DeEmail || '').toLowerCase() !== meuEmail && !(m.LidoPor || []).includes(meuEmail);
+    return !m._pendente && chaveM === chave && (m.DeEmail || '').toLowerCase() !== meuEmail && !(m.LidoPor || []).includes(meuEmail);
   });
   if (!naoLidas.length) return;
-  for (const m of naoLidas) {
-    const lidoPor = Array.isArray(m.LidoPor) ? m.LidoPor.slice() : [];
-    if (lidoPor.includes(meuEmail)) continue;
-    lidoPor.push(meuEmail);
-    m.LidoPor = lidoPor; // otimista: já reflete localmente antes da confirmação
-    await dbAtualizar('ChatMensagens', m.Id, { LidoPor: lidoPor });
-  }
+  const ids = new Set(naoLidas.map(m => m.Id));
+  naoLidas.forEach(m => { m.LidoPor = (m.LidoPor || []).concat([meuEmail]); }); // já reflete na tela
   chatRenderConversas();
+  try {
+    await _dbGravarComRetry('ChatMensagens', lista => lista.map(m => ids.has(m.Id) && !(m.LidoPor || []).includes(meuEmail) ? Object.assign({}, m, { LidoPor: (m.LidoPor || []).concat([meuEmail]) }) : m));
+  } catch (e) { console.warn('[Chat] não marquei como lido', e); }
+  chatChecarParaSino();
 }
 
 /* -- Checagem para o sino de notificação: mensagens novas (grupo ou individuais
@@ -34955,9 +35109,9 @@ async function chatChecarParaSino() {
   try {
     const meuEmail = chatMeuEmail();
     if (!meuEmail) return { total: 0, itens: [] };
-    const msgs = window._chatMensagensCache && currentPage === 'chat'
+    const msgs = (window._chatMensagensCache && currentPage === 'chat'
       ? window._chatMensagensCache
-      : (await dbLer('ChatMensagens') || []);
+      : (await dbLer('ChatMensagens') || [])).filter(m => !m._pendente);
     const relevantes = msgs.filter(m => (m.DeEmail || '').toLowerCase() !== meuEmail && (m.Tipo === 'grupo' || (m.ParaEmail || '').toLowerCase() === meuEmail));
     const naoLidas = relevantes.filter(m => !(m.LidoPor || []).includes(meuEmail));
 
@@ -34975,7 +35129,7 @@ async function chatChecarParaSino() {
         icone: '💬',
         titulo: isGrupo ? 'Novas mensagens no chat em grupo' : `Nova mensagem de ${ultima.DeNome || ultima.DeEmail}`,
         subtitulo: lista.length > 1 ? `${lista.length} mensagens não lidas` : (ultima.Texto || '').slice(0, 60),
-        acao: () => { window._maChatConversa = isGrupo ? { tipo: 'grupo', email: '', nome: 'Grupo (Todos)' } : { tipo: 'individual', email: ultima.DeEmail, nome: ultima.DeNome || ultima.DeEmail }; navigate('chat'); },
+        acao: () => { window._maChatConversa = isGrupo ? { tipo: 'grupo', email: '', nome: 'Grupo (Todos)' } : { tipo: 'individual', email: ultima.DeEmail, nome: ultima.DeNome || ultima.DeEmail }; window._chatAbrirDireto = true; navigate('chat'); },
       };
     });
 
@@ -34993,8 +35147,10 @@ async function chatChecarParaSino() {
 
     // Badge numérico no item de menu "💬 Chat" (entre Meus Dados e Agenda) —
     // atualiza mesmo se o usuário não estiver na página de chat no momento.
+    const _mudou = window._chatUnreadCount !== naoLidas.length;
     window._chatUnreadCount = naoLidas.length;
-    if (document.getElementById('navMenu') && typeof renderNav === 'function') renderNav(currentProfile);
+    if (_mudou && document.getElementById('navMenu') && typeof renderNav === 'function') renderNav(currentProfile);
+    window._chatItensSino = itens;
 
     return { total: naoLidas.length, itens };
   } catch(e) { return { total: 0, itens: [] }; }
@@ -36087,6 +36243,9 @@ function _applyLoginInterno(user) {
   }, 3000);
   if (window._notifPollingInterval) clearInterval(window._notifPollingInterval);
   window._notifPollingInterval = setInterval(() => atualizarBadgeNotificacoes(), 90000); // a cada 90s
+  if (window._chatPollingInterval) clearInterval(window._chatPollingInterval);
+  setTimeout(() => chatChecarParaSino(), 5000);
+  window._chatPollingInterval = setInterval(() => { if (currentPage !== 'chat') chatChecarParaSino(); }, 30000); // Chat: avisa mensagem nova em qualquer tela
   setTimeout(() => backupAutomaticoSeNecessario(), 8000);
   document.getElementById('loginScreen').classList.add('hidden');
   document.getElementById('profileSelect').value = user.profile;
@@ -40901,7 +41060,7 @@ const ERO_TECNICOS = [
   'Marcelo Marafon',
   'Marcos Fernandes da Silva',
   'Marilene Queiroz Takata',
-  'Nathalia Olivio Pereira',
+  'Nathalia Olívio Pereira',
   'Taciane Ramos de Souza Almeida',
   'Tiago Tavares Ribeiro',
 ];
@@ -60413,17 +60572,21 @@ const FAUNA_CATEGORIAS_AMEACA = ['LC', 'NT', 'VU', 'EN', 'CR', 'RE', 'EX', 'DD',
 /* -- Profissionais cadastrados que atuam no monitoramento de fauna. -- */
 const FAUNA_PROFISSIONAIS = [
   { nome: 'Marcos Fernandes da Silva', cargo: 'Biólogo', crbio: '103393/06-D' },
-  { nome: 'Nathalia Olivio', cargo: 'Bióloga', crbio: '' },
+  { nome: 'Nathalia Olívio Pereira', cargo: 'Bióloga', crbio: '' },
+  { nome: 'Christian Vargas de Carvalho Sá', cargo: 'Biólogo', crbio: '' },
+  { nome: 'Judite', cargo: 'Médica Veterinária (prestadora)', crbio: '' },
 ];
 /* -- Empreendimentos onde o monitoramento de fauna é realizado, com o
    cliente correspondente (preenchido automaticamente ao selecionar). -- */
 const FAUNA_EMPREENDIMENTOS = [
-  { nome: 'Rodovia Expresso Porto – BR 364', cliente: 'Concessionária Nova 364 S/A', contrato: '364/210/2026' },
-  { nome: 'LT 500 kV UHE Jirau/Coletora Porto Velho C1, C2 e C3', cliente: 'Jirau Energia S/A', contrato: '' },
+  { nome: 'Rodovia Expresso Porto – BR 364', cliente: 'Concessionária Nova 364 S/A', contrato: '364/210/2026', pastaCliente: '05 - Clientes Ativos/Nova 364/01 - Afugentamento de Fauna Porto/03 - Flash Report' },
+  { nome: 'LT 500 kV UHE Jirau/Coletora Porto Velho C1, C2 e C3', cliente: 'Jirau Energia S/A', contrato: '', encerrado: true }, // projeto encerrado em 2026: só consulta
   // Contrato Energisa nº 2027000601 (CLM 109803) — afugentamento e resgate de fauna
   // na supressão das LDATs (Proposta 050-2026), vigência a partir de 07/01/2027.
-  { nome: 'LDAT 138 kV Pimenta Bueno – Cacoal', cliente: 'Energisa Rondônia', contrato: '2027000601' },
-  { nome: 'LDAT 69 kV Cerejeiras – Corumbiara', cliente: 'Energisa Rondônia', contrato: '2027000601' },
+  // sigla: numeração própria do projeto (FR-CAC-001, FDC-CAC-001...). Projetos
+  // antigos (sem sigla) seguem a numeração única que já vinha sendo usada.
+  { nome: 'LDAT 138 kV Pimenta Bueno – Cacoal', cliente: 'Energisa Rondônia', contrato: '2027000601', sigla: 'CAC', pastaCliente: '05 - Clientes Ativos/Energisa/06 - Fauna/01 - LDAT 138 kV Pimenta Bueno – Cacoal/02 - Flash Report' },
+  { nome: 'LDAT 69 kV Cerejeiras – Corumbiara', cliente: 'Energisa Rondônia', contrato: '2027000601', sigla: 'COR', pastaCliente: '05 - Clientes Ativos/Energisa/06 - Fauna/02 - LDAT 69 kV Cerejeiras – Corumbiara/02 - Flash Report' },
 ];
 
 /* -- Slug curto do empreendimento, usado em nomes de arquivo PDF. -- */
@@ -60437,7 +60600,7 @@ function faunaSlugEmpreendimento(nome) {
 }
 
 function faunaBuscarProfissional(nome) {
-  return FAUNA_PROFISSIONAIS.find(p => p.nome === nome) || null;
+  return FAUNA_PROFISSIONAIS.find(p => p.nome === nome) || FAUNA_PROFISSIONAIS.find(p => _prestMesmaPessoa(p.nome, nome)) || null;
 }
 
 function faunaBuscarEmpreendimento(nome) {
@@ -60460,15 +60623,18 @@ function faunaProjetosDoUsuario(email) {
   }
   return (r && Array.isArray(r.FaunaProjetos)) ? r.FaunaProjetos : [];
 }
-function faunaEmpsVisiveis() {
-  if (faunaAcessoTodos()) return FAUNA_EMPREENDIMENTOS;
+// incluirEncerrados: filtros/histórico/resumo mostram projetos encerrados (Jirau);
+// formulários de registro novo não.
+function faunaEmpsVisiveis(incluirEncerrados) {
+  const base = incluirEncerrados ? FAUNA_EMPREENDIMENTOS : FAUNA_EMPREENDIMENTOS.filter(e => !e.encerrado);
+  if (faunaAcessoTodos()) return base;
   const p = faunaProjetosDoUsuario(_acessoEmailAtual());
-  return FAUNA_EMPREENDIMENTOS.filter(e => p.includes(e.nome));
+  return base.filter(e => p.includes(e.nome));
 }
 function faunaPodeVerRegistro(r) {
   if (faunaAcessoTodos()) return true;
   const emp = (r && r.empreendimento) || '';
-  return !!emp && faunaEmpsVisiveis().some(e => e.nome === emp);
+  return !!emp && faunaEmpsVisiveis(true).some(e => e.nome === emp);
 }
 function _faunaMesmaPessoa(email) {
   const me = _acessoEmailAtual(); email = String(email || '').toLowerCase();
@@ -60477,12 +60643,345 @@ function _faunaMesmaPessoa(email) {
   return typeof users !== 'undefined' && users[me] && users[email] && users[me].name === users[email].name;
 }
 function faunaPodeMexer(r) {
+  if (r && r._arquivo) return false;
   if (typeof currentProfile !== 'undefined' && currentProfile === 'diretoria') return true;
   return !!r && _faunaMesmaPessoa(r.CriadoPorEmail);
 }
 function faunaAvisoSemProjeto() {
   return faunaEmpsVisiveis().length ? '' : `<div class="card" style="margin-bottom:16px;border-left:4px solid #d97706;font-size:.85rem">🔒 Nenhum projeto de fauna liberado para você ainda. Peça à diretoria para liberar o seu projeto.</div>`;
 }
+/* == Melhorias Fauna (pedido 31/12/2026, itens 1 a 8) == */
+// 1) Numeração por projeto
+function _faunaNum(x) { const m = String(x || '').match(/(\d+)\s*$/); return m ? parseInt(m[1], 10) : 0; }
+function faunaProximoNumeroProjeto(tipo, emp) {
+  const e = faunaBuscarEmpreendimento(emp);
+  const hist = (tipo === 'flash' ? window._faunaFlashHistorico : window._faunaHistorico) || [];
+  const campo = tipo === 'flash' ? 'numero' : 'numeroFicha';
+  if (e && e.sigla) {
+    let max = 0;
+    hist.filter(r => (r.empreendimento || '') === emp).forEach(r => { const n = _faunaNum(r[campo]); if (n > max) max = n; });
+    return e.sigla + '-' + String(max + 1).padStart(3, '0');
+  }
+  let max = tipo === 'flash' ? 36 : 115;
+  hist.forEach(r => { if (/^\s*\d+\s*$/.test(String(r[campo] || ''))) { const n = parseInt(r[campo], 10); if (n > max) max = n; } });
+  return String(max + 1);
+}
+async function _faunaGarantirHistoricos() {
+  if (!Array.isArray(window._faunaHistorico)) { try { const { lista, sucesso } = await dbLerComEtag('ChecklistFauna'); if (sucesso && Array.isArray(lista)) window._faunaHistorico = lista; } catch (e) {} }
+  if (!Array.isArray(window._faunaFlashHistorico)) { try { const { lista, sucesso } = await _faunaFlashLerTudo(); if (sucesso && Array.isArray(lista)) window._faunaFlashHistorico = lista; } catch (e) {} }
+}
+/* Arquivo anual (pedido 31/12/2026): os Flash Reports de 2026 foram para
+   FlashReportsFauna_2026.json (só leitura) e as fotos deles para as pastas
+   dos projetos em 05 - Clientes Ativos (mês › Fotos › dia - FR). O
+   FlashReportsFauna.json fica só com o ano corrente (2027 em diante). */
+const FAUNA_FLASH_ARQUIVOS = ['FlashReportsFauna_2026'];
+async function _faunaFlashLerTudo() {
+  const atual = await dbLerComEtag('FlashReportsFauna');
+  if (!atual.sucesso) return atual;
+  let lista = (atual.lista || []).slice();
+  for (const t of FAUNA_FLASH_ARQUIVOS) {
+    try {
+      const a = await dbLerComEtag(t);
+      if (a.sucesso && Array.isArray(a.lista)) lista = lista.concat(a.lista.map(r => Object.assign({}, r, { _arquivo: r._arquivo || t.split('_').pop() })));
+    } catch (e) { console.warn('[Flash Report Fauna] Arquivo', t, 'não lido', e); }
+  }
+  return { lista, sucesso: true };
+}
+// 3) Equipe do projeto: profissionais cadastrados + colaboradores liberados no projeto
+function faunaEquipeDoProjeto(emp) {
+  const nomes = FAUNA_PROFISSIONAIS.map(p => p.nome);
+  (window._acessosModulos || []).forEach(r => { if ((r.FaunaProjetos || []).includes(emp) && r.Nome && !nomes.some(n => _prestMesmaPessoa(n, r.Nome))) nomes.push(r.Nome); });
+  return nomes;
+}
+function _faunaEquipeLista(txt) { return String(txt || '').split(/\s*[,;\n]\s*/).map(x => x.trim()).filter(Boolean); }
+function faunaFlashToggleEquipe(nome, marcado) {
+  const d = window._faunaFlashData; const l = _faunaEquipeLista(d.equipe).filter(x => x !== nome);
+  if (marcado) l.push(nome);
+  d.equipe = l.join(', ');
+  navigate('checklist_fauna');
+}
+function faunaFlashHtmlEquipe(d) {
+  if (!d.empreendimento) return '';
+  const sel = _faunaEquipeLista(d.equipe);
+  return `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${faunaEquipeDoProjeto(d.empreendimento).map(n => `<label style="display:flex;align-items:center;gap:5px;font-size:.72rem;padding:4px 8px;border:1px solid var(--border);border-radius:14px;cursor:pointer;background:${sel.includes(n) ? 'var(--green-light,#e7f4e4)' : 'var(--surface)'}"><input type="checkbox" style="width:14px;height:14px;accent-color:var(--green-main)" ${sel.includes(n) ? 'checked' : ''} onchange="faunaFlashToggleEquipe('${n.replace(/'/g, "\\'")}',this.checked)">${n}</label>`).join('')}</div>`;
+}
+// 2) FR puxa as fichas de campo do projeto no dia
+function faunaResumoFichasDoDia(emp, data) {
+  const l = (window._faunaHistorico || []).filter(r => (r.empreendimento || '') === emp && (r.data || '') === data);
+  if (!l.length) return '';
+  const porTipo = {};
+  l.forEach(r => { const t = r.tipoRegistro || 'Registro'; porTipo[t] = (porTipo[t] || 0) + (parseInt(r.quantidade, 10) || 1); });
+  const linhas = l.slice().sort((a, b) => _faunaNum(a.numeroFicha) - _faunaNum(b.numeroFicha)).map(r => '- ' + (r.tipoRegistro || 'Registro') + ': ' + (r.nomeComum || 'não identificado') + (r.nomeCientifico ? ' (' + r.nomeCientifico + ')' : '') + ' – ' + (r.quantidade || '1') + ' indiv. [FDC-' + (r.numeroFicha || '—') + ']');
+  return 'Fichas de campo do dia: ' + l.length + ' — ' + Object.entries(porTipo).map(([t, q]) => t + ': ' + q).join(' / ') + '\n' + linhas.join('\n');
+}
+async function faunaFlashPuxarFichas() {
+  const d = window._faunaFlashData;
+  if (!d.empreendimento || !d.data) { showToast('⚠️ Escolha o empreendimento e a data primeiro.'); return; }
+  showSyncStatus('Buscando fichas do dia...');
+  await _faunaGarantirHistoricos();
+  showSyncStatus('', '', 1);
+  const txt = faunaResumoFichasDoDia(d.empreendimento, d.data);
+  if (!txt) { showToast('ℹ️ Nenhuma ficha de campo registrada nesse projeto e nessa data.'); return; }
+  if (d.registroFauna && d.registroFauna.trim() && !confirm('Substituir o texto do Registro de Fauna pelas fichas do dia?')) return;
+  d.registroFauna = txt;
+  showToast('✅ Fichas do dia trazidas para o Flash Report.');
+  navigate('checklist_fauna');
+}
+// 4) Catálogo de espécies (a partir das fichas já registradas)
+function faunaCatalogoEspecies(emp) {
+  const m = {};
+  (window._faunaHistorico || []).forEach(r => {
+    const doProjeto = !!emp && (r.empreendimento || '') === emp;
+    const c = String(r.nomeComum || '').trim(), sc = String(r.nomeCientifico || '').trim();
+    if (!c && !sc) return;
+    const k = (sc || c).toLowerCase();
+    if (!m[k]) m[k] = { comum: c, cientifico: sc, n: 0, nProjeto: 0 };
+    m[k].n++; if (doProjeto) m[k].nProjeto++;
+    if (!m[k].comum && c) m[k].comum = c; if (!m[k].cientifico && sc) m[k].cientifico = sc;
+  });
+  // Primeiro as espécies já registradas NESTE projeto (banco do projeto), depois as dos demais.
+  return Object.values(m).sort((a, b) => (b.nProjeto > 0) - (a.nProjeto > 0) || b.nProjeto - a.nProjeto || b.n - a.n);
+}
+function faunaHtmlDatalistsEspecies() {
+  const emp = (window._faunaData || {}).empreendimento || '';
+  const cat = faunaCatalogoEspecies(emp); const esc = x => String(x).replace(/"/g, '&quot;');
+  const rot = (e, outro) => esc(outro) + (e.nProjeto ? ' · ✓ ' + e.nProjeto + 'x neste projeto' : ' · outro projeto');
+  return `<datalist id="fauna-lista-comum">${cat.filter(e => e.comum).map(e => `<option value="${esc(e.comum)}">${rot(e, e.cientifico)}</option>`).join('')}</datalist>
+    <datalist id="fauna-lista-cient">${cat.filter(e => e.cientifico).map(e => `<option value="${esc(e.cientifico)}">${rot(e, e.comum)}</option>`).join('')}</datalist>`;
+}
+function faunaEspecieEscolhida(campo, valor) {
+  const d = window._faunaData; d[campo] = valor;
+  const v = String(valor || '').trim().toLowerCase(); if (!v) return;
+  const e = faunaCatalogoEspecies(d.empreendimento).find(x => (campo === 'nomeComum' ? x.comum : x.cientifico).toLowerCase() === v);
+  if (!e) return;
+  if (campo === 'nomeComum' && !d.nomeCientifico && e.cientifico) { d.nomeCientifico = e.cientifico; navigate('checklist_fauna'); }
+  if (campo === 'nomeCientifico' && !d.nomeComum && e.comum) { d.nomeComum = e.comum; navigate('checklist_fauna'); }
+}
+// 5) Localização pelo GPS do celular
+function _faunaGrauMin(v, pos, neg) { const h = v < 0 ? neg : pos; v = Math.abs(v); const g = Math.floor(v); const mi = (v - g) * 60; return h + g + '°' + mi.toFixed(3).replace('.', ','); }
+function faunaPegarGPS() {
+  if (!navigator.geolocation) { showToast('⚠️ Este aparelho não informa a localização.'); return; }
+  showToast('📍 Buscando localização...');
+  navigator.geolocation.getCurrentPosition(p => {
+    const d = window._faunaData;
+    d.utmLat = _faunaGrauMin(p.coords.latitude, 'N', 'S');
+    d.utmLong = _faunaGrauMin(p.coords.longitude, 'E', 'W');
+    d.gpsPrecisaoM = Math.round(p.coords.accuracy || 0);
+    d.gpsDecimal = p.coords.latitude.toFixed(6) + ', ' + p.coords.longitude.toFixed(6);
+    showToast('✅ Localização registrada (precisão de ~' + d.gpsPrecisaoM + ' m).');
+    navigate('checklist_fauna');
+  }, err => showToast('⚠️ Não consegui pegar a localização: ' + (err.message || 'permissão negada') + '. Ative o GPS e permita o acesso.'), { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
+// 7) Resumo do mês por projeto
+function faunaHtmlResumoMensal() {
+  if (currentProfile === 'colaborador') return '';
+  const emps = faunaEmpsVisiveis(true); if (!emps.length) return '';
+  if (!window._faunaResumoEmp || !emps.some(e => e.nome === window._faunaResumoEmp)) window._faunaResumoEmp = emps[0].nome;
+  if (!window._faunaResumoMes) window._faunaResumoMes = new Date().toISOString().slice(0, 7);
+  const emp = window._faunaResumoEmp, mes = window._faunaResumoMes;
+  const fichas = (window._faunaHistorico || []).filter(r => (r.empreendimento || '') === emp && (r.data || '').slice(0, 7) === mes);
+  const frs = (window._faunaFlashHistorico || []).filter(r => (r.empreendimento || '') === emp && (r.data || '').slice(0, 7) === mes);
+  const porTipo = {}; fichas.forEach(r => { const t = r.tipoRegistro || 'Registro'; porTipo[t] = (porTipo[t] || 0) + (parseInt(r.quantidade, 10) || 1); });
+  const esp = {}; fichas.forEach(r => { const k = r.nomeComum || r.nomeCientifico || 'Não identificado'; esp[k] = (esp[k] || 0) + (parseInt(r.quantidade, 10) || 1); });
+  const dias = new Set(frs.map(r => r.data)).size;
+  const equipe = [...new Set(frs.flatMap(r => _faunaEquipeLista(r.equipe)))];
+  const top = Object.entries(esp).sort((a, b) => b[1] - a[1]);
+  const total = Object.values(porTipo).reduce((a, b) => a + b, 0);
+  window._faunaResumoTexto = 'Resumo do mês ' + mes.split('-').reverse().join('/') + ' — ' + emp + '\n'
+    + 'Flash Reports: ' + frs.length + ' (dias com FR: ' + dias + ')\n'
+    + 'Fichas de campo: ' + fichas.length + ' — ' + (Object.entries(porTipo).map(([t, q]) => t + ': ' + q).join(' / ') || 'sem registros') + '\n'
+    + 'Total de indivíduos: ' + total + ' · Espécies/táxons: ' + top.length + '\n'
+    + (top.length ? 'Principais: ' + top.slice(0, 10).map(([n, q]) => n + ' (' + q + ')').join('; ') + '\n' : '')
+    + (equipe.length ? 'Equipe: ' + equipe.join(', ') : '');
+  const box = (t, v) => `<div style="flex:1 1 120px;border:1px solid var(--border);border-radius:10px;padding:10px"><div style="font-size:1.3rem;font-weight:800">${v}</div><div style="font-size:.7rem;color:var(--text-muted)">${t}</div></div>`;
+  return `<div class="card" style="margin-bottom:16px">
+    <div class="card-title">📊 Resumo do mês por projeto (base para a medição)</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <select onchange="window._faunaResumoEmp=this.value;navigate('checklist_fauna')" style="flex:1;min-width:200px;padding:7px;border-radius:8px;border:1px solid var(--border)">${emps.map(e => `<option ${e.nome === emp ? 'selected' : ''}>${e.nome}</option>`).join('')}</select>
+      <input type="month" value="${mes}" onchange="window._faunaResumoMes=this.value;navigate('checklist_fauna')" style="padding:7px;border-radius:8px;border:1px solid var(--border)">
+      <button class="btn-secondary" onclick="navigator.clipboard.writeText(window._faunaResumoTexto||'').then(()=>showToast('📋 Resumo copiado.'))">📋 Copiar resumo</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${box('Flash Reports', frs.length)}${box('Dias com FR', dias)}${box('Fichas de campo', fichas.length)}${box('Indivíduos', total)}${box('Espécies/táxons', top.length)}</div>
+    <div style="font-size:.78rem;color:var(--text-muted)">${Object.entries(porTipo).map(([t, q]) => `<strong>${t}:</strong> ${q}`).join(' · ') || 'Nenhuma ficha no mês.'}</div>
+    ${top.length ? `<div style="font-size:.76rem;margin-top:6px"><strong>Principais espécies:</strong> ${top.slice(0, 10).map(([n, q]) => n + ' (' + q + ')').join('; ')}</div>` : ''}
+    ${equipe.length ? `<div style="font-size:.76rem;margin-top:4px"><strong>Equipe no mês:</strong> ${equipe.join(', ')}</div>` : ''}
+  </div>`;
+}
+// 8) Revisão do Flash Report antes de ir ao cliente
+function faunaFlashPendenteRevisao(f) { return f && f.StatusRevisao === 'aguardando'; }
+function faunaFlashPodeAprovar() { return currentProfile === 'diretoria' || currentProfile === 'coordenador'; }
+/* Fotos na pasta do cliente (pedido 31/12/2026): colaborador não tem acesso a
+   05 - Clientes Ativos, então as fotos ficam primeiro na pasta do APP e, quando
+   a coordenação/Diretoria aprova (ou salva já aprovado), o APP move cada foto
+   para <pastaCliente>/<MM - MêsAAAA>/Fotos/<DD> - FR-<n>. O id do arquivo não
+   muda ao mover, então o APP continua achando a foto. */
+const FAUNA_RAIZ_DRIVE = '01 - EXPEDIAN';
+function _faunaLimpaNome(x) { return String(x || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').trim().slice(0, 45).trim(); }
+function faunaFlashFotosPendentesCliente(f) {
+  const e = f && faunaBuscarEmpreendimento(f.empreendimento);
+  return !!(e && e.pastaCliente && !f._arquivo && (!f.PdfPastaCliente || (f.fotos || []).some(x => x && x.id && x.driveId && !x.pastaProjeto)
+    || (window._faunaHistorico || []).some(r => (r.empreendimento || '') === f.empreendimento && (r.data || '') === f.data && !r.PdfPastaCliente)));
+}
+async function faunaFlashMoverFotosParaCliente(reg, silencioso) {
+  const e = reg && faunaBuscarEmpreendimento(reg.empreendimento);
+  if (!e || !e.pastaCliente || reg._arquivo || !/^\d{4}-\d{2}-\d{2}/.test(reg.data || '')) return { ok: false, fotos: (reg && reg.fotos) || [] };
+  const fotos = (reg.fotos || []).slice();
+  if (!fotos.some(x => x && x.id && x.driveId && !x.pastaProjeto)) return { ok: true, fotos };
+  const token = await getOneDriveToken(); if (!token) return { ok: false, fotos };
+  const d = reg.data, m = parseInt(d.slice(5, 7), 10), num = String(reg.numero || 'sn').trim();
+  const _dia = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'][new Date(d.slice(0, 10) + 'T12:00:00').getDay()];
+  const sub = _faunaMesCliente(d) + '/02 - Fotos/' + d.slice(8, 10) + ' - ' + _dia + ' - FR-' + num;
+  const rel = e.pastaCliente + '/' + sub;
+  const bases = {};
+  let movidas = 0, falhas = 0;
+  for (let i = 0; i < fotos.length; i++) {
+    const f = fotos[i];
+    if (!f || !f.id || !f.driveId || f.pastaProjeto) continue;
+    try {
+      if (!bases[f.driveId]) {
+        bases[f.driveId] = await _faunaPastaClienteId(token, f.driveId, e, sub);
+        if (!bases[f.driveId]) throw new Error('não consegui criar a pasta do dia');
+      }
+      const nome = 'FR-' + num + '_' + String(i + 1).padStart(2, '0') + (_faunaLimpaNome(f.desc) ? ' - ' + _faunaLimpaNome(f.desc) : '') + '.jpg';
+      const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + f.driveId + '/items/' + f.id + '?@microsoft.graph.conflictBehavior=rename', {
+        method: 'PATCH', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parentReference: { id: bases[f.driveId] }, name: nome })
+      });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const j = await resp.json();
+      fotos[i] = { desc: f.desc || '', horizontal: !!f.horizontal, id: f.id, driveId: f.driveId, nome: j.name || nome, pastaProjeto: rel };
+      movidas++;
+    } catch (err) { falhas++; console.warn('[Flash Report Fauna] Foto não movida para a pasta do cliente', f && f.id, err); if (/inacessível|criar a pasta/.test(String(err && err.message))) break; }
+  }
+  if (movidas) await dbAtualizar('FlashReportsFauna', reg.Id, { fotos, pastaFotosProjeto: rel });
+  if (falhas) showToast('⚠️ ' + movidas + ' foto(s) movida(s) para a pasta do cliente, ' + falhas + ' não. Tente de novo pelo botão 📁 (precisa de acesso à pasta 05 - Clientes Ativos).');
+  return { ok: !falhas, fotos };
+}
+function _faunaMesCliente(d) { const m = parseInt(d.slice(5, 7), 10); return String(m).padStart(2, '0') + ' - ' + _FAUNA_MESES[m - 1] + d.slice(0, 4); }
+async function _faunaPastaClienteId(token, driveId, e, sub) {
+  const caminho = (FAUNA_RAIZ_DRIVE + '/' + e.pastaCliente).split('/').map(encodeURIComponent).join('/');
+  const rb = await fetch('https://graph.microsoft.com/v1.0/drives/' + driveId + '/root:/' + caminho, { headers: { 'Authorization': 'Bearer ' + token } });
+  if (!rb.ok) throw new Error('pasta do cliente inacessível (' + rb.status + ')');
+  const id = await garantirPastaOneDrive(token, driveId, (await rb.json()).id, sub);
+  if (!id) throw new Error('não consegui criar a pasta do mês');
+  return id;
+}
+async function _faunaEnviarArquivo(token, driveId, pastaId, nome, blob) {
+  const sr = await fetch('https://graph.microsoft.com/v1.0/drives/' + driveId + '/items/' + pastaId + ':/' + encodeURIComponent(nome) + ':/createUploadSession', {
+    method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'replace' } })
+  });
+  if (!sr.ok) throw new Error('sessão de upload ' + sr.status);
+  const url = (await sr.json()).uploadUrl; const CH = 5 * 1024 * 1024; let off = 0;
+  while (off < blob.size) {
+    const fim = Math.min(off + CH, blob.size);
+    const r = await fetch(url, { method: 'PUT', headers: { 'Content-Range': 'bytes ' + off + '-' + (fim - 1) + '/' + blob.size }, body: blob.slice(off, fim) });
+    if (!r.ok && r.status !== 202) throw new Error('upload ' + r.status);
+    off = fim;
+  }
+  return true;
+}
+/* Fichas de Campo do dia (pedido 31/12/2026): na aprovação do FR, cada ficha
+   do mesmo projeto e data vira PDF (mesmo layout oficial EXP-SGI-FOR-MA-FAU-01,
+   página 1 dados + página 2 fotos) em <mês>/03 - Fichas de Campo. */
+async function _garantirHtml2Canvas() {
+  if (window.html2canvas) return;
+  await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js'; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
+}
+async function _faunaFichaPdfBlob(html) {
+  await _garantirJsPDF(); await _garantirHtml2Canvas();
+  const fr = document.createElement('iframe');
+  fr.style.cssText = 'position:fixed;left:-10000px;top:0;width:820px;height:1200px;border:0;visibility:hidden';
+  document.body.appendChild(fr);
+  try {
+    const dc = fr.contentDocument; dc.open(); dc.write(html.replace(/<script[\s\S]*?<\/script>/gi, '')); dc.close();
+    await new Promise(r => setTimeout(r, 400));
+    try { if (dc.fonts && dc.fonts.ready) await dc.fonts.ready; } catch (e) {}
+    await Promise.all([...dc.images].map(im => im.complete ? 0 : new Promise(r => { im.onload = im.onerror = r; })));
+    const body = dc.body, fp = dc.querySelector('.foto-page');
+    const pdf = new window.jspdf.jsPDF({ unit: 'cm', format: 'a4' });
+    const pagina = async (primeira) => {
+      const ocultos = [];
+      if (fp) {
+        if (primeira) { ocultos.push([fp, fp.style.display]); fp.style.display = 'none'; }
+        else { let el = fp; while (el && el !== body) { [...el.parentNode.children].forEach(sib => { if (sib !== el) { ocultos.push([sib, sib.style.display]); sib.style.display = 'none'; } }); el = el.parentNode; } fp.style.pageBreakBefore = 'auto'; }
+      }
+      const cv = await window.html2canvas(body, { scale: 2, useCORS: true, backgroundColor: '#ffffff', windowWidth: 820 });
+      ocultos.forEach(([el, d]) => { el.style.display = d; });
+      let w = 21, h = cv.height * w / cv.width;
+      if (h > 29.7) { h = 29.7; w = cv.width * h / cv.height; }
+      pdf.addImage(cv.toDataURL('image/jpeg', 0.9), 'JPEG', (21 - w) / 2, 0, w, h);
+    };
+    await pagina(true);
+    if (fp) { pdf.addPage(); await pagina(false); }
+    return pdf.output('blob');
+  } finally { fr.remove(); }
+}
+async function faunaFlashEnviarFichasDoDia(token, driveId, e, reg) {
+  const fichas = (window._faunaHistorico || []).filter(r => (r.empreendimento || '') === reg.empreendimento && (r.data || '') === reg.data);
+  if (!fichas.length) return { enviadas: 0, falhas: 0 };
+  const pasta = await _faunaPastaClienteId(token, driveId, e, _faunaMesCliente(reg.data) + '/03 - Fichas de Campo');
+  let enviadas = 0, falhas = 0;
+  for (const r of fichas) {
+    try {
+      let dados = null;
+      if (r.arquivoDados) { try { const t = await baixarArquivoCentral(r.arquivoDados); if (t) dados = JSON.parse(t); } catch (er) { dados = null; } }
+      dados = dados || r;
+      const html = faunaImprimirFicha(dados, false, true);
+      const nome = 'FDC-' + (r.numeroFicha || r.Id) + ' - ' + r.data.split('-').reverse().join('.') + ' - ' + (_faunaLimpaNome(r.nomeComum || r.nomeCientifico) || 'Fauna') + '.pdf';
+      await _faunaEnviarArquivo(token, driveId, pasta, nome, await _faunaFichaPdfBlob(html));
+      await dbAtualizar('ChecklistFauna', r.Id, { PdfPastaCliente: e.pastaCliente + '/' + _faunaMesCliente(reg.data) + '/03 - Fichas de Campo/' + nome });
+      enviadas++;
+    } catch (er) { falhas++; console.warn('[Ficha Fauna] PDF não enviado para a pasta do cliente', r.Id, er); }
+  }
+  return { enviadas, falhas };
+}
+function faunaFlashNomePdf(f) { return 'FlashReport_FR-' + (f.numero || '') + '_' + faunaSlugEmpreendimento(f.empreendimento) + '_' + (f.data || '') + '.pdf'; }
+/* Na aprovação: fotos › <mês>/02 - Fotos/<dia> - FR-n e PDF › <mês>/01 - FR. */
+async function faunaFlashFinalizarNoCliente(reg, silencioso) {
+  const e = reg && faunaBuscarEmpreendimento(reg.empreendimento);
+  if (!e || !e.pastaCliente || reg._arquivo || !/^\d{4}-\d{2}-\d{2}/.test(reg.data || '')) return false;
+  const mov = await faunaFlashMoverFotosParaCliente(reg, true);
+  try {
+    const token = await getOneDriveToken(); if (!token) throw new Error('sem sessão Microsoft');
+    let driveId = ((mov.fotos || []).find(x => x && x.driveId) || {}).driveId;
+    if (!driveId) { const p = await _resolverRaizPara(OD_FOLDERS.flashReportsFaunaFotos, false, token); driveId = p && p.driveId; }
+    if (!driveId) throw new Error('drive não encontrado');
+    const pastaFR = await _faunaPastaClienteId(token, driveId, e, _faunaMesCliente(reg.data) + '/01 - FR');
+    const copia = Object.assign({}, reg, { fotos: await faunaFlashHidratarFotos((mov.fotos || []).map(x => Object.assign({}, x))) });
+    const doc = await _faunaFlashGerarDoc(copia);
+    const nome = faunaFlashNomePdf(reg);
+    await _faunaEnviarArquivo(token, driveId, pastaFR, nome, doc.output('blob'));
+    const rel = e.pastaCliente + '/' + _faunaMesCliente(reg.data) + '/01 - FR/' + nome;
+    await dbAtualizar('FlashReportsFauna', reg.Id, { PdfPastaCliente: rel, PdfPastaClienteEm: new Date().toISOString() });
+    let fic = { enviadas: 0, falhas: 0 };
+    try { await _faunaGarantirHistoricos(); fic = await faunaFlashEnviarFichasDoDia(token, driveId, e, reg); } catch (er) { console.warn('[Ficha Fauna] fichas do dia não enviadas', er); fic.falhas = 1; }
+    const txtFichas = fic.enviadas ? ' + ' + fic.enviadas + ' ficha(s) de campo' : '';
+    if (!silencioso || mov.ok) showToast(mov.ok && !fic.falhas ? '📁 FR, fotos' + txtFichas + ' salvos na pasta do cliente (' + _faunaMesCliente(reg.data) + ').' : '📁 PDF do FR salvo na pasta do cliente; ' + (mov.ok ? '' : 'algumas fotos ') + (fic.falhas ? (mov.ok ? '' : 'e ') + 'alguma ficha ' : '') + 'ficou pendente — use o botão 📁 para tentar de novo.');
+    return mov.ok;
+  } catch (err) {
+    console.warn('[Flash Report Fauna] PDF não salvo na pasta do cliente', err);
+    showToast('⚠️ Não consegui salvar o PDF na pasta do cliente (' + (err.message || err) + '). Tente pelo botão 📁 — precisa de acesso à pasta 05 - Clientes Ativos.');
+    return false;
+  }
+}
+async function faunaFlashMoverFotosDoRegistro(id) {
+  const f = (window._faunaFlashHistorico || []).find(r => r.Id === id);
+  if (!f || !faunaFlashPodeAprovar()) return;
+  showSyncStatus('Salvando FR e fotos na pasta do cliente...');
+  await faunaFlashFinalizarNoCliente(f);
+  showSyncStatus('', '', 1);
+  await faunaFlashCarregarHistorico(true);
+}
+
+async function faunaFlashAprovar(id) {
+  if (((window._faunaFlashHistorico || []).find(r => r.Id === id) || {})._arquivo) { showToast('📦 Registro arquivado — só consulta.'); return; }
+  if (!faunaFlashPodeAprovar()) { showToast('⛔ Só coordenação ou diretoria aprovam.'); return; }
+  const ok = await dbAtualizar('FlashReportsFauna', id, { StatusRevisao: 'aprovado', AprovadoPor: (window._currentUser && window._currentUser.name) || '', AprovadoEm: new Date().toISOString() });
+  showToast(ok ? '✅ Flash Report aprovado — liberado para enviar ao cliente.' : '❌ Erro ao aprovar.');
+  if (ok) { const _f = (window._faunaFlashHistorico || []).find(r => r.Id === id); if (_f) await faunaFlashFinalizarNoCliente(_f, true); await faunaFlashCarregarHistorico(true); }
+}
+
 async function faunaAcessoAlternarProjeto(email, idx, marcado, chk) {
   if (currentProfile !== 'diretoria') { showToast('⚠️ Só a diretoria libera projetos.'); if (chk) chk.checked = !marcado; return; }
   const emp = FAUNA_EMPREENDIMENTOS[idx]; if (!emp) return;
@@ -60521,7 +61020,7 @@ function faunaFiltrarEmp(nome) {
 function faunaHtmlFiltroEmp() {
   return `<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
     <button onclick="faunaFiltrarEmp('')" style="padding:8px 14px;border-radius:8px;border:1.5px solid var(--border);cursor:pointer;font-weight:600;font-size:.78rem;font-family:'Mont',sans-serif;background:${!window._faunaFiltroEmp?'var(--green-main,#2e7d32)':'var(--surface)'};color:${!window._faunaFiltroEmp?'#fff':'var(--text)'}">Todos</button>
-    ${faunaEmpsVisiveis().map(e => `<button onclick="faunaFiltrarEmp('${e.nome.replace(/'/g, "\\'")}')" style="padding:8px 14px;border-radius:8px;border:1.5px solid var(--border);cursor:pointer;font-weight:600;font-size:.78rem;font-family:'Mont',sans-serif;background:${window._faunaFiltroEmp===e.nome?'var(--green-main,#2e7d32)':'var(--surface)'};color:${window._faunaFiltroEmp===e.nome?'#fff':'var(--text)'}">${e.nome}</button>`).join('')}
+    ${faunaEmpsVisiveis(true).map(e => `<button onclick="faunaFiltrarEmp('${e.nome.replace(/'/g, "\\'")}')" style="padding:8px 14px;border-radius:8px;border:1.5px solid var(--border);cursor:pointer;font-weight:600;font-size:.78rem;font-family:'Mont',sans-serif;background:${window._faunaFiltroEmp===e.nome?'var(--green-main,#2e7d32)':'var(--surface)'};color:${window._faunaFiltroEmp===e.nome?'#fff':'var(--text)'}">${e.nome}</button>`).join('')}
   </div>`;
 }
 
@@ -60556,7 +61055,7 @@ async function faunaExportarExcel() {
     .filter(r => !filtroEmp || (r.empreendimento || '') === filtroEmp)
     .filter(r => !filtroMes || (r.data || '').slice(0, 7) === filtroMes)
     .slice()
-    .sort((a, b) => (a.data || '').localeCompare(b.data || '') || ((parseInt(a.numeroFicha, 10) || 0) - (parseInt(b.numeroFicha, 10) || 0)));
+    .sort((a, b) => (a.data || '').localeCompare(b.data || '') || ((_faunaNum(a.numeroFicha)) - (_faunaNum(b.numeroFicha))));
   if (!itemsLeves.length) { showToast('⚠️ Nenhuma ficha para exportar' + (filtroMes ? ' nesse mês' : '') + '.'); return; }
   // A tabela ChecklistFauna guarda só um resumo leve (numeroFicha/data/
   // tipoRegistro/nomeComum/nomeCientifico/quantidade/empreendimento/
@@ -60694,6 +61193,7 @@ function faunaSelecionarEmpreendimento(nome) {
   window._faunaData.empreendimento = nome;
   const e = faunaBuscarEmpreendimento(nome);
   if (e) window._faunaData.cliente = e.cliente;
+  if (!window._faunaRegistroAtualId && (!window._faunaData.numeroFicha || window._faunaData.numeroFicha === window._faunaNumAuto)) window._faunaData.numeroFicha = window._faunaNumAuto = faunaProximoNumeroProjeto('ficha', nome);
   navigate('checklist_fauna');
 }
 
@@ -60717,6 +61217,7 @@ function faunaNovoForm() {
     // Campos do modelo "Banco de dados Registros fauna" (19/09/2026):
     periodoRegistro: '', ambienteRegistro: '', classe: '', ordem: '', familia: '', autores: '',
     dataSoltura: '', biologiaEspecies: 'Nativa', rara: 'Não', iucn: '', mma: '', atendimentoVeterinario: 'Não',
+    estruturaVao: '', gpsPrecisaoM: '', gpsDecimal: '',
   };
 }
 if (!window._faunaData) faunaNovoForm();
@@ -60754,6 +61255,7 @@ function faunaAbrirNovo(empreendimentoNome) {
     window._faunaData.empreendimento = empreendimentoNome;
     const e = faunaBuscarEmpreendimento(empreendimentoNome);
     if (e) window._faunaData.cliente = e.cliente;
+    window._faunaData.numeroFicha = window._faunaNumAuto = faunaProximoNumeroProjeto('ficha', empreendimentoNome);
   }
   window._faunaRegistroAtualId = null;
   window._faunaMostrarForm = true;
@@ -60974,7 +61476,7 @@ async function faunaEditarRegistro(id) {
    EXP-SGI-FOR-xxx (ASO etc.) — código EXP-SGI-FOR-MA-FAU-01.
    Usada tanto pra "Ver" um registro salvo quanto pra gerar/imprimir
    a partir do formulário atual. -- */
-function faunaImprimirFicha(dados, autoPrint) {
+function faunaImprimirFicha(dados, autoPrint, semJanela) {
   const d = dados || {};
   const dataFmt = d.data ? new Date(d.data + 'T12:00').toLocaleDateString('pt-BR') : '___/___/______';
   const chkRow = (itens, valor) => itens.map(it =>
@@ -61068,6 +61570,7 @@ function faunaImprimirFicha(dados, autoPrint) {
     + '<div class="sec-body row2" style="padding-top:0">'
       + '<div class="field"><label>Coordenadas UTM — Latitude</label><span>' + (d.utmLat || '—') + '</span></div>'
       + '<div class="field"><label>Coordenadas UTM — Longitude</label><span>' + (d.utmLong || '—') + '</span></div>'
+      + (d.estruturaVao ? '<div class="field"><label>Estrutura / vão / km</label><span>' + String(d.estruturaVao).replace(/</g, '&lt;') + '</span></div>' : '')
     + '</div>'
     + '<div class="sec-body" style="padding-top:0"><span class="grp-label">Tipo de Registro</span>'
       + '<div class="check-row">' + chkRow(FAUNA_TIPOS, d.tipoRegistro) + '</div>'
@@ -61115,6 +61618,7 @@ function faunaImprimirFicha(dados, autoPrint) {
 
     + '</body></html>';
 
+  if (semJanela) return html; // usado para gerar o PDF que vai para a pasta do cliente
   const w = window.open('', '_blank', 'width=900,height=760,scrollbars=yes');
   if (!w) { showToast('⚠️ Permita pop-ups para visualizar a ficha.'); return null; }
   w.document.write(html); w.document.close();
@@ -61189,7 +61693,7 @@ function faunaHtmlHistorico() {
     .filter(r => !filtro || (r.empreendimento || '') === filtro)
     .filter(r => !filtroMes || (r.data || '').slice(0, 7) === filtroMes)
     .slice().sort((a, b) => {
-    const na = parseInt(a.numeroFicha, 10) || 0, nb = parseInt(b.numeroFicha, 10) || 0;
+    const na = _faunaNum(a.numeroFicha), nb = _faunaNum(b.numeroFicha);
     if (nb !== na) return nb - na;
     return (b.data || '').localeCompare(a.data || '');
   }).slice(0, 80);
@@ -61316,7 +61820,7 @@ function pageFaunaFicha() {
   <div class="card" style="margin-bottom:16px">
     <div class="card-title">${editando ? '✏️ Editar Ficha de Campo' : '➕ Nova Ficha de Campo'}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px">
-      <div class="form-group" style="margin:0"><label>Nº da Ficha</label><input value="${d.numeroFicha||''}" oninput="faunaCampo('numeroFicha', this.value)" placeholder="Ex: 116"></div>
+      <div class="form-group" style="margin:0"><label>Nº da Ficha</label><input value="${d.numeroFicha||''}" oninput="faunaCampo('numeroFicha', this.value)" placeholder="Automático pelo projeto"></div>
       <div class="form-group" style="margin:0"><label>Data</label><input type="date" value="${d.data||''}" onchange="faunaCampo('data', this.value)"></div>
       <div class="form-group" style="margin:0"><label>Horário</label><input type="time" value="${d.horario||''}" onchange="faunaCampo('horario', this.value)"></div>
     </div>
@@ -61363,6 +61867,11 @@ function pageFaunaFicha() {
       <div class="form-group" style="margin:0"><label>Coordenadas UTM — Latitude</label><input value="${(d.utmLat||'').replace(/"/g,'&quot;')}" oninput="faunaCampo('utmLat', this.value)" placeholder="Ex: S8°45,782"></div>
       <div class="form-group" style="margin:0"><label>Coordenadas UTM — Longitude</label><input value="${(d.utmLong||'').replace(/"/g,'&quot;')}" oninput="faunaCampo('utmLong', this.value)" placeholder="Ex: W63°44,756"></div>
     </div>
+    <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px">
+      <button type="button" class="btn-secondary" onclick="faunaPegarGPS()">📍 Usar localização do celular</button>
+      ${d.gpsPrecisaoM ? `<span style="font-size:.72rem;color:var(--text-muted)">GPS: ${d.gpsDecimal || ''} · precisão ~${d.gpsPrecisaoM} m</span>` : ''}
+      <div class="form-group" style="margin:0;flex:1;min-width:200px"><label>Estrutura / vão / km (LDAT)</label><input value="${(d.estruturaVao||'').replace(/"/g,'&quot;')}" oninput="faunaCampo('estruturaVao', this.value)" placeholder="Ex: Vão entre as estruturas 45 e 46"></div>
+    </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
       <div class="form-group" style="margin:0"><label>Tipo de Registro</label>
         <select onchange="faunaCampo('tipoRegistro', this.value)">${FAUNA_TIPOS.map(t => `<option ${d.tipoRegistro===t?'selected':''}>${t}</option>`).join('')}</select>
@@ -61389,9 +61898,11 @@ function pageFaunaFicha() {
       <div class="form-group" style="margin:0"><label>Autores</label><input value="${(d.autores||'').replace(/"/g,'&quot;')}" oninput="faunaCampo('autores', this.value)" placeholder="Ex: (Wied-Neuwied, 1824)"></div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
-      <div class="form-group" style="margin:0"><label>Nome Científico</label><input value="${(d.nomeCientifico||'').replace(/"/g,'&quot;')}" oninput="faunaCampo('nomeCientifico', this.value)" style="font-style:italic" placeholder="Ex: Rhinella major"></div>
-      <div class="form-group" style="margin:0"><label>Nome Comum</label><input value="${(d.nomeComum||'').replace(/"/g,'&quot;')}" oninput="faunaCampo('nomeComum', this.value)" placeholder="Ex: Sapo"></div>
+      <div class="form-group" style="margin:0"><label>Nome Científico</label><input list="fauna-lista-cient" value="${(d.nomeCientifico||'').replace(/"/g,'&quot;')}" oninput="faunaCampo('nomeCientifico', this.value)" onchange="faunaEspecieEscolhida('nomeCientifico', this.value)" style="font-style:italic" placeholder="Digite e escolha na lista"></div>
+      <div class="form-group" style="margin:0"><label>Nome Comum</label><input list="fauna-lista-comum" value="${(d.nomeComum||'').replace(/"/g,'&quot;')}" oninput="faunaCampo('nomeComum', this.value)" onchange="faunaEspecieEscolhida('nomeComum', this.value)" placeholder="Digite e escolha na lista"></div>
     </div>
+    ${faunaHtmlDatalistsEspecies()}
+    <div style="font-size:.7rem;color:var(--text-muted);margin:-4px 0 10px">💡 Banco de espécies do projeto: comece a digitar e escolha na lista — as já registradas neste projeto aparecem primeiro (✓). Escolhendo uma, o outro nome é preenchido sozinho. Espécie nova entra no banco ao salvar a ficha.</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
       <div class="form-group" style="margin:0"><label>Quantidade</label><input type="number" min="0" value="${d.quantidade||''}" oninput="faunaCampo('quantidade', this.value)"></div>
       <div class="form-group" style="margin:0"><label>Condição Física</label>
@@ -61466,6 +61977,7 @@ function faunaFlashSelecionarEmpreendimento(nome) {
   window._faunaFlashData.empreendimento = nome;
   const e = faunaBuscarEmpreendimento(nome);
   if (e) window._faunaFlashData.cliente = e.cliente;
+  if (!window._faunaFlashRegistroAtualId && (!window._faunaFlashData.numero || window._faunaFlashData.numero === window._faunaFlashNumAuto)) window._faunaFlashData.numero = window._faunaFlashNumAuto = faunaProximoNumeroProjeto('flash', nome);
   navigate('checklist_fauna');
 }
 if (!window._faunaFlashData) faunaFlashNovoForm();
@@ -61488,6 +62000,9 @@ function faunaFlashAbrirNovo(empreendimentoNome) {
     window._faunaFlashData.empreendimento = empreendimentoNome;
     const e = faunaBuscarEmpreendimento(empreendimentoNome);
     if (e) window._faunaFlashData.cliente = e.cliente;
+    window._faunaFlashData.numero = window._faunaFlashNumAuto = faunaProximoNumeroProjeto('flash', empreendimentoNome);
+    const _txt = faunaResumoFichasDoDia(empreendimentoNome, window._faunaFlashData.data);
+    if (_txt) window._faunaFlashData.registroFauna = _txt;
   }
   window._faunaFlashRegistroAtualId = null;
   window._faunaFlashMostrarForm = true;
@@ -61541,7 +62056,7 @@ async function faunaFlashCarregarHistorico(forcar) {
   try { cacheLocal = JSON.parse(localStorage.getItem('fauna_flash_historico_cache') || '[]'); } catch(e) { cacheLocal = []; }
   if (window._faunaFlashHistorico === null) window._faunaFlashHistorico = cacheLocal;
   try {
-    const { lista, sucesso } = await dbLerComEtag('FlashReportsFauna');
+    const { lista, sucesso } = await _faunaFlashLerTudo();
     if (sucesso && Array.isArray(lista)) {
       window._faunaFlashHistorico = lista;
       try { localStorage.setItem('fauna_flash_historico_cache', JSON.stringify(lista)); } catch(e) {}
@@ -61612,10 +62127,11 @@ async function faunaFlashSalvar() {
   const d = window._faunaFlashData;
   if (!d.data) { showToast('⚠️ Informe a data do relatório.'); return; }
   const editandoId = window._faunaFlashRegistroAtualId;
+  if (!d.numero && d.empreendimento) d.numero = faunaProximoNumeroProjeto('flash', d.empreendimento);
   if (editandoId) { const _o = (window._faunaFlashHistorico || []).find(x => x.Id === editandoId); if (_o && !faunaPodeMexer(_o)) { showToast('⛔ Só quem criou o Flash Report (ou a Diretoria) pode alterá-lo.'); return; } }
   if (!faunaAcessoTodos() && !faunaEmpsVisiveis().some(e => e.nome === (d.empreendimento || ''))) { showToast('⛔ Escolha um empreendimento liberado para você.'); return; }
   showSyncStatus('Enviando fotos...');
-  const fotosParaSalvar = await faunaFlashPrepararFotosParaSalvar(d.fotos || [], d.data);
+  const fotosParaSalvar = await faunaFlashPrepararFotosParaSalvar(d.fotos || [], d.data, d.empreendimento, d.numero);
   const registro = {
     Title: 'FR-' + (d.numero || '') + ' - Flash Report Fauna - ' + d.data,
     numero: d.numero || '', data: d.data || '', empreendimento: d.empreendimento || '', cliente: d.cliente || '', trechoFrente: d.trechoFrente || '',
@@ -61625,6 +62141,9 @@ async function faunaFlashSalvar() {
     responsavelNome: d.responsavelNome || '', responsavelCargo: d.responsavelCargo || '',
     fotos: fotosParaSalvar,
   };
+  if (faunaFlashPodeAprovar()) { registro.StatusRevisao = 'aprovado'; registro.AprovadoPor = (window._currentUser && window._currentUser.name) || ''; registro.AprovadoEm = new Date().toISOString(); }
+  else { registro.StatusRevisao = 'aguardando'; registro.AprovadoPor = ''; registro.AprovadoEm = ''; }
+  registro.PdfPastaCliente = ''; // qualquer alteração: o PDF da pasta do cliente é refeito na (re)aprovação
   showSyncStatus('Salvando Flash Report de Fauna...');
   let ok;
   if (editandoId) {
@@ -61637,6 +62156,7 @@ async function faunaFlashSalvar() {
   }
   showToast(ok ? '✅ Flash Report de Fauna salvo!' : '❌ Erro ao salvar.');
   showSyncStatus(ok ? 'Salvo!' : 'Falha ao salvar', ok ? 'ok' : 'err', ok ? 3000 : 5000);
+  if (ok && registro.StatusRevisao === 'aprovado' && !(ok && ok._offlinePendente)) { try { await faunaFlashFinalizarNoCliente(Object.assign({}, registro, { Id: editandoId || ok.Id }), true); } catch (e) { console.warn(e); } }
   if (ok) { window._faunaFlashMostrarForm = false; window._faunaFlashRegistroAtualId = null; faunaFlashNovoForm(); await faunaFlashCarregarHistorico(true); }
 }
 
@@ -61814,6 +62334,7 @@ async function faunaFlashVerRegistro(id) {
 
 /* -- Gera e já baixa o PDF de um registro salvo. -- */
 async function faunaFlashExportarRegistro(id) {
+  { const _f = (window._faunaFlashHistorico || []).find(r => r.Id === id); if (faunaFlashPendenteRevisao(_f) && !faunaFlashPodeAprovar()) { showToast('⏳ Este Flash Report ainda está aguardando a revisão da coordenação.'); return; } }
   const f = (window._faunaFlashHistorico || []).find(r => r.Id === id);
   if (!f) { showToast('⚠️ Registro não encontrado.'); return; }
   showSyncStatus('Gerando PDF...');
@@ -61826,7 +62347,7 @@ async function faunaFlashExportarRegistro(id) {
 function faunaFlashHtmlHistorico() {
   const filtro = window._faunaFiltroEmp || '';
   const lista = (window._faunaFlashHistorico || []).filter(faunaPodeVerRegistro).filter(r => !filtro || (r.empreendimento || '') === filtro).slice().sort((a, b) => {
-    const na = parseInt(a.numero, 10) || 0, nb = parseInt(b.numero, 10) || 0;
+    const na = _faunaNum(a.numero), nb = _faunaNum(b.numero);
     if (nb !== na) return nb - na;
     return (b.data || '').localeCompare(a.data || '');
   }).slice(0, 80);
@@ -61838,16 +62359,21 @@ function faunaFlashHtmlHistorico() {
     <div class="alert-item" style="gap:14px;align-items:flex-start">
       <div style="font-size:1.2rem">🚧</div>
       <div style="flex:1;min-width:0">
-        <div class="name">FR-${f.numero || '—'} · ${f.fase || 'Fauna'}</div>
+        <div class="name">FR-${f.numero || '—'} · ${f.fase || 'Fauna'} ${faunaFlashPendenteRevisao(f) ? '<span class="status-pill" style="font-size:.6rem;background:#fff8e6;color:#d97706;border:1px solid #d97706">⏳ Aguardando revisão</span>' : (f.StatusRevisao === 'aprovado' ? '<span class="status-pill green" style="font-size:.6rem">✅ Revisado' + (f.AprovadoPor ? ' por ' + f.AprovadoPor.split(' ')[0] : '') + '</span>' : '')}</div>
         <div style="font-size:.7rem;color:var(--text-muted);margin-top:1px">${f.empreendimento || 'Empreendimento não informado'}</div>
         <div style="font-size:.72rem;color:var(--text-muted);margin-top:2px">${dataFmt} · ${f.trechoFrente || 'Sem trecho'} · por ${f.responsavelNome || f.CriadoPorNome || '—'}</div>
         <div style="font-size:.68rem;color:var(--text-muted);margin-top:3px">${(f.fotos||[]).length ? '📷 ' + f.fotos.length + ' foto(s)' : 'Sem fotos'}</div>
+        ${!f._arquivo && (f.PdfPastaCliente || f.pastaFotosProjeto) ? `<div style="font-size:.66rem;color:var(--text-muted);margin-top:3px">📁 Na pasta do cliente: ${String((f.PdfPastaCliente || f.pastaFotosProjeto)).replace(/^05 - Clientes Ativos\//, '').replace(/\/01 - FR\/.*$/, '').replace(/</g, '&lt;')} › ${f.PdfPastaCliente ? '01 - FR (PDF)' : ''}${f.PdfPastaCliente && f.pastaFotosProjeto ? ' e ' : ''}${f.pastaFotosProjeto ? '02 - Fotos' : ''}</div>` : ''}
+        ${f._arquivo ? `<div style="font-size:.66rem;color:var(--text-muted);margin-top:3px">📦 Arquivo ${f._arquivo} (só consulta) · PDF e fotos na pasta do projeto${f.pastaFotosProjeto ? ': ' + String(f.pastaFotosProjeto).replace(/^05 - Clientes Ativos\//, '').replace(/</g, '&lt;') : ''}</div>` : ''}
       </div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
         <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaFlashVerRegistro(${f.Id})">👁️ Ver</button>
         ${faunaPodeMexer(f) ? `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaFlashEditarRegistro(${f.Id})">✏️ Editar</button>` : ''}
-        <button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaFlashExportarRegistro(${f.Id})">🖨️ Exportar PDF</button>
+        ${faunaFlashPendenteRevisao(f) && faunaFlashPodeAprovar() ? `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem;color:#fff;background:var(--green-main,#2f7a25);border-color:var(--green-main,#2f7a25)" onclick="faunaFlashAprovar(${f.Id})">✅ Aprovar</button>` : ''}
+        ${!faunaFlashPendenteRevisao(f) && faunaFlashPodeAprovar() && faunaFlashFotosPendentesCliente(f) ? `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" title="Salva o PDF (mês › 01 - FR) e as fotos (mês › 02 - Fotos › dia) na pasta do projeto em 05 - Clientes Ativos" onclick="faunaFlashMoverFotosDoRegistro(${f.Id})">📁 Enviar FR e fotos p/ pasta do cliente</button>` : ''}
+        ${f._arquivo ? '' : (!faunaFlashPendenteRevisao(f) || faunaFlashPodeAprovar() ? `<button class="btn-secondary" style="padding:3px 8px;font-size:.65rem" onclick="faunaFlashExportarRegistro(${f.Id})">🖨️ Exportar PDF</button>` : '')}
         ${(() => {
+          if (f._arquivo) return '';
           // Só a Diretoria exclui direto; colaborador/coordenador precisam solicitar
           // com motivo, e a Diretoria aprova/rejeita.
           const pendente = f.SolicitacaoExclusao && f.SolicitacaoExclusao.status === 'pendente';
@@ -61876,12 +62402,16 @@ function pageFaunaFlash() {
     <div class="card" style="margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
       <div style="font-size:.85rem;color:var(--text-muted)">Relatório diário de acompanhamento de fauna silvestre. Escolha o empreendimento para começar:</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        ${(window._faunaFlashHistorico || []).some(r => (r.fotos || []).some(f => f && f.dataUrl)) ? `
+        ${currentProfile === 'diretoria' && (window._faunaFlashHistorico || []).some(r => (r.fotos || []).some(f => f && f.dataUrl)) ? `
         <button class="btn-secondary" style="font-size:.75rem" onclick="faunaFlashMigrarFotosAntigasParaOneDrive()" title="Move as fotos que ainda estão embutidas nos registros antigos para arquivos separados no OneDrive, reduzindo bastante o tamanho do arquivo principal">🧹 Migrar fotos antigas</button>` : ''}
         ${faunaEmpsVisiveis().map(e => `<button class="btn-primary" onclick="faunaFlashAbrirNovo('${e.nome.replace(/'/g, "\\'")}')">➕ ${e.nome}</button>`).join('')}
       </div>
     </div>
 
+    ${(() => { if (Array.isArray(window._faunaFlashHistorico) && window._faunaHistorico === null) faunaCarregarHistorico(); return ''; })()}
+    ${(() => { const p = (window._faunaFlashHistorico || []).filter(faunaPodeVerRegistro).filter(faunaFlashPendenteRevisao).length; return p && faunaFlashPodeAprovar() ? `<div class="card" style="margin-bottom:16px;border-left:4px solid #d97706;font-size:.85rem">⏳ <strong>${p}</strong> Flash Report(s) aguardando sua revisão. Confira e clique em ✅ Aprovar para liberar o PDF ao cliente.</div>` : ''; })()}
+    ${currentProfile === 'diretoria' && (window._faunaFlashHistorico || []).some(r => (r.fotos || []).some(f => f && f.dataUrl)) ? `<div class="card" style="margin-bottom:16px;border-left:4px solid #2563eb;font-size:.82rem">🧹 Há Flash Reports antigos com fotos dentro do arquivo principal, o que deixa o módulo lento no campo. Clique uma vez em <strong>🧹 Migrar fotos antigas</strong> (acima) para mover as fotos para a pasta do OneDrive.</div>` : ''}
+    ${faunaHtmlResumoMensal()}
     <div class="card">
       <div class="card-title">Histórico de Flash Reports — Fauna</div>
       ${faunaHtmlFiltroEmp()}
@@ -61896,7 +62426,7 @@ function pageFaunaFlash() {
   <div class="card" style="margin-bottom:16px">
     <div class="card-title">${editando ? '✏️ Editar Flash Report' : '➕ Novo Flash Report — Fauna'}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px">
-      <div class="form-group" style="margin:0"><label>Nº (FR-)</label><input value="${d.numero||''}" oninput="faunaFlashCampo('numero', this.value)" placeholder="Ex: 037"></div>
+      <div class="form-group" style="margin:0"><label>Nº (FR-)</label><input value="${d.numero||''}" oninput="faunaFlashCampo('numero', this.value)" placeholder="Automático pelo projeto"></div>
       <div class="form-group" style="margin:0"><label>Data</label><input type="date" value="${d.data||''}" onchange="faunaFlashCampo('data', this.value)"></div>
       <div class="form-group" style="margin:0"><label>Condição Climática</label>
         <select onchange="faunaFlashCampo('condicaoClimatica', this.value)">${FAUNA_CLIMAS.map(c => `<option ${d.condicaoClimatica===c?'selected':''}>${c}</option>`).join('')}</select>
@@ -61912,11 +62442,11 @@ function pageFaunaFlash() {
       <div class="form-group" style="margin:0"><label>Cliente</label><input value="${(d.cliente||'').replace(/"/g,'&quot;')}" oninput="faunaFlashCampo('cliente', this.value)"></div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
-      <div class="form-group" style="margin:0"><label>Trecho / Frente</label><input value="${(d.trechoFrente||'').replace(/"/g,'&quot;')}" oninput="faunaFlashCampo('trechoFrente', this.value)" placeholder="Ex: KM 11 e KM 12"></div>
+      <div class="form-group" style="margin:0"><label>Trecho / Frente</label><input value="${(d.trechoFrente||'').replace(/"/g,'&quot;')}" oninput="faunaFlashCampo('trechoFrente', this.value)" placeholder="Ex: Estruturas 45 a 52 / KM 11 e KM 12"></div>
       <div class="form-group" style="margin:0"><label>Fase</label><input value="${(d.fase||'').replace(/"/g,'&quot;')}" oninput="faunaFlashCampo('fase', this.value)" placeholder="Ex: Supressão"></div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">
-      <div class="form-group" style="margin:0"><label>Equipe</label><input value="${(d.equipe||'').replace(/"/g,'&quot;')}" oninput="faunaFlashCampo('equipe', this.value)" placeholder="Nomes em campo"></div>
+      <div class="form-group" style="margin:0"><label>Equipe</label><input value="${(d.equipe||'').replace(/"/g,'&quot;')}" oninput="faunaFlashCampo('equipe', this.value)" placeholder="Marque abaixo ou digite os nomes">${faunaFlashHtmlEquipe(d)}</div>
       <div class="form-group" style="margin:0"><label>Responsável Técnico</label>
         <select onchange="faunaFlashSelecionarResponsavel(this.value)">
           <option value="">Selecione...</option>
@@ -61926,7 +62456,7 @@ function pageFaunaFlash() {
     </div>
 
     <div class="form-group" style="margin-bottom:10px"><label>Atividades Executadas</label><textarea rows="4" oninput="faunaFlashCampo('atividadesExecutadas', this.value)" placeholder="Descreva as atividades acompanhadas, horários e ocorrências relevantes...">${d.atividadesExecutadas||''}</textarea></div>
-    <div class="form-group" style="margin-bottom:10px"><label>Registro de Fauna</label><textarea rows="3" oninput="faunaFlashCampo('registroFauna', this.value)" placeholder="Ex: Animais resgatados: 1 / Animais afugentados: 2 / Espécies: ...">${d.registroFauna||''}</textarea></div>
+    <div class="form-group" style="margin-bottom:10px"><label style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">Registro de Fauna <button type="button" class="btn-secondary" style="padding:4px 10px;font-size:.72rem" onclick="faunaFlashPuxarFichas()">📥 Puxar fichas de campo do dia</button></label><textarea rows="5" oninput="faunaFlashCampo('registroFauna', this.value)" placeholder="Ex: Animais resgatados: 1 / Animais afugentados: 2 / Espécies: ...">${d.registroFauna||''}</textarea></div>
     <div class="form-group" style="margin-bottom:10px"><label>Ocorrências</label><textarea rows="2" oninput="faunaFlashCampo('ocorrencias', this.value)" placeholder="Descreva ocorrências, se houver...">${d.ocorrencias||''}</textarea></div>
     <div class="form-group" style="margin-bottom:0"><label>Previsão para o Próximo Dia</label><textarea rows="2" oninput="faunaFlashCampo('previsaoProximoDia', this.value)">${d.previsaoProximoDia||''}</textarea></div>
   </div>
@@ -61949,7 +62479,7 @@ function pageFaunaFlash() {
 
   <div class="card" style="display:flex;gap:10px;flex-wrap:wrap">
     <button class="btn-primary" onclick="faunaFlashSalvar()">💾 Salvar e Sincronizar</button>
-    <button class="btn-primary" style="background:var(--brand-brown,#3F261F);color:#fff" onclick="faunaFlashExportarPDF()">🖨️ Exportar PDF</button>
+    ${faunaFlashPodeAprovar() ? `<button class="btn-primary" style="background:var(--brand-brown,#3F261F);color:#fff" onclick="faunaFlashExportarPDF()">🖨️ Exportar PDF</button>` : `<span style="font-size:.74rem;color:var(--text-muted);align-self:center">Ao salvar, o Flash Report vai para a revisão da coordenação. O PDF é liberado depois da aprovação.</span>`}
     <button class="btn-secondary" onclick="faunaFlashFecharForm()">Cancelar</button>
   </div>
   `;
@@ -66995,6 +67525,7 @@ async function flashSalvar() {
       navigate('checklist_flash');
     } else {
       await flashCarregarHistorico(true);
+      try { await flashFinalizarNaObra(editandoId || ok.Id, true); await flashCarregarHistorico(true); } catch (e) { console.warn(e); }
     }
   }
 }
@@ -68108,8 +68639,21 @@ function _flashNomeArquivo(num, frente, frenteId, data) {
 /* -- Exporta em PDF (jsPDF, idêntico ao painel Energisa) um Flash Report já
    salvo no histórico, sem precisar reabrir o formulário. -- */
 async function flashExportarRegistro(id) {
+  const r = await _flashDocDoRegistro(id);
+  if (!r) return;
+  showSyncStatus('PDF gerado!', 'ok', 2000);
+  r.doc.save(_flashNomeArquivo(r.num, r.frente, r.dLocal.frenteId, r.dLocal.data));
+}
+function _flashNumeroDoRegistro(f) {
+  const mesmaFrente = (window._flashHistorico || []).filter(r => r.FrenteId === f.FrenteId)
+    .slice().sort((a,b) => (a.Data||'').localeCompare(b.Data||''));
+  let posicao = mesmaFrente.findIndex(r => r.Id === f.Id);
+  if (posicao < 0) posicao = mesmaFrente.length;
+  return String(posicao + 1).padStart(3, '0');
+}
+async function _flashDocDoRegistro(id) {
   const f = (window._flashHistorico || []).find(r => r.Id === id);
-  if (!f) { showToast('⚠️ Registro não encontrado.'); return; }
+  if (!f) { showToast('⚠️ Registro não encontrado.'); return null; }
   const mesmaFrente = (window._flashHistorico || []).filter(r => r.FrenteId === f.FrenteId)
     .slice().sort((a,b) => (a.Data||'').localeCompare(b.Data||''));
   let posicao = mesmaFrente.findIndex(r => r.Id === f.Id);
@@ -68133,8 +68677,99 @@ async function flashExportarRegistro(id) {
   };
   showSyncStatus('Gerando PDF...');
   const { doc, frente } = await _flashGerarDoc(dLocal, num);
-  showSyncStatus('PDF gerado!', 'ok', 2000);
-  doc.save(_flashNomeArquivo(num, frente, dLocal.frenteId, dLocal.data));
+  return { doc, frente, num, dLocal, fotosHidratadas };
+}
+
+/* == FR de fiscalização na pasta da obra (pedido 31/12/2026) ==
+   Ao salvar, o APP move as fotos do FR para
+   05 - Clientes Ativos/Energisa/04 - Fisc de Obras/<obra>/<pasta FR>/<MM - MêsAAAA>/02 - Fotos/<DD - Dia - FR-nnn>
+   e grava o PDF em .../<MM - MêsAAAA>/01 - FR. O id do arquivo não muda ao
+   mover, então o APP continua achando a foto. Em 31/12 os FRs de 2026 já
+   foram reorganizados assim (fotos do APP + fotos de campo 00 - Fotos + PDFs). */
+const FLASH_FISC_RAIZ = '05 - Clientes Ativos/Energisa/04 - Fisc de Obras/';
+const FLASH_PASTA_OBRA = {
+  css2: "01 - LDAT 138 KV PB - SE EPO/01 - SED EPO - CSS/FR SED ESPIGÃO",
+  css1: "01 - LDAT 138 KV PB - SE EPO/02- SED PB ELN - CSS/FR PIMENTA",
+  at2: "01 - LDAT 138 KV PB - SE EPO/03 - LDAT 138 KV - AT2/FR AT2",
+  engm1: "02 - LDAT 69 KV - PV1-GPO/01 - SED GUAPORÉ - ENGM/01 - FR SE GPO",
+  enermais: "02 - LDAT 69 KV - PV1-GPO/02 - Enermais/01 - FR ENERMAIS",
+  engm2: "02 - LDAT 69 KV - PV1-GPO/03 - SED PV1 - ENGM/01 - FR SE PV1",
+  engm3: "03 - Subestação Presidente Médici/FR SE Presidente Médici",
+  ldatptbcac: "04 - LDAT 138 kv PB-CAC/02 - Flash Report",
+  ldatcjrcrb: "05 - LDAT 69 kv CER-COR/02 - Flash Report",
+  sedcandeias: "06 - Subestação Candeias/02 - Flash Report",
+  sednovamamore2: "07 - Subestação Nova Mamoré II/03 - Flash Report",
+};
+async function _flashPastaDoDia(token, driveId, base, mes, dd, dia, num) {
+  const fotosId = await _faunaPastaClienteId(token, driveId, base, mes + '/02 - Fotos');
+  const lr = await fetch('https://graph.microsoft.com/v1.0/drives/' + driveId + '/items/' + fotosId + '/children?$select=id,name,folder&$top=999', { headers: { 'Authorization': 'Bearer ' + token } });
+  const filhos = lr.ok ? ((await lr.json()).value || []).filter(x => x.folder) : [];
+  const ex = filhos.find(x => x.name.slice(0, 5) === dd + ' - ');
+  if (ex) {
+    if (ex.name.indexOf('FR-' + num) < 0) {
+      const novo = ex.name + (/FR-\d/.test(ex.name) ? ' e FR-' : ' - FR-') + num;
+      const pr = await fetch('https://graph.microsoft.com/v1.0/drives/' + driveId + '/items/' + ex.id, { method: 'PATCH', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: novo }) });
+      return { id: ex.id, nome: pr.ok ? novo : ex.name };
+    }
+    return { id: ex.id, nome: ex.name };
+  }
+  const nome = dd + ' - ' + dia + ' - FR-' + num;
+  const id = await garantirPastaOneDrive(token, driveId, fotosId, nome);
+  return { id, nome };
+}
+async function flashFinalizarNaObra(id, silencioso) {
+  const f = (window._flashHistorico || []).find(r => r.Id === id);
+  const pastaObra = f && FLASH_PASTA_OBRA[f.FrenteId];
+  if (!f || !pastaObra || !/^\d{4}-\d{2}-\d{2}/.test(f.Data || '')) return false;
+  const base = { pastaCliente: FLASH_FISC_RAIZ + pastaObra };
+  try {
+    const token = await getOneDriveToken(); if (!token) throw new Error('sem sessão Microsoft');
+    let driveId = ((f.fotos || []).find(x => x && x.driveId) || {}).driveId;
+    if (!driveId) { const p = await _resolverRaizPara(OD_FOLDERS.flashReportsFotos, false, token); driveId = p && p.driveId; }
+    if (!driveId) throw new Error('drive não encontrado');
+    const num = _flashNumeroDoRegistro(f), mes = _faunaMesCliente(f.Data), dd = f.Data.slice(8, 10);
+    const dia = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'][new Date(f.Data + 'T12:00:00').getDay()];
+    const fotos = (f.fotos || []).slice(); let movidas = 0, falhas = 0, pastaDia = null;
+    for (let i = 0; i < fotos.length; i++) {
+      const x = fotos[i];
+      if (!x || !x.id || !x.driveId || x.pastaProjeto) continue;
+      try {
+        if (!pastaDia) pastaDia = await _flashPastaDoDia(token, driveId, base, mes, dd, dia, num);
+        const nome = 'FR-' + num + '_' + String(i + 1).padStart(2, '0') + (_faunaLimpaNome(x.desc) ? ' - ' + _faunaLimpaNome(x.desc) : '') + '.jpg';
+        const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + x.driveId + '/items/' + x.id + '?@microsoft.graph.conflictBehavior=rename', {
+          method: 'PATCH', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ parentReference: { id: pastaDia.id }, name: nome })
+        });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const j = await resp.json();
+        fotos[i] = { desc: x.desc || '', horizontal: !!x.horizontal, id: x.id, driveId: x.driveId, nome: j.name || nome, pastaProjeto: FLASH_FISC_RAIZ + pastaObra + '/' + mes + '/02 - Fotos/' + pastaDia.nome };
+        movidas++;
+      } catch (er) { falhas++; console.warn('[Flash Report] foto não movida para a pasta da obra', x.id, er); }
+    }
+    const r = await _flashDocDoRegistro(id);
+    const nomePdf = _flashNomeArquivo(r.num, r.frente, f.FrenteId, f.Data);
+    const pastaFR = await _faunaPastaClienteId(token, driveId, base, mes + '/01 - FR');
+    await _faunaEnviarArquivo(token, driveId, pastaFR, nomePdf, r.doc.output('blob'));
+    const extra = {};
+    try {
+      const st = flashCalcularStatusResolucaoNC(f);
+      if (st && st.resolvidos > 0) {
+        const esp = await flashGerarDocResumoAtendimento(f, num);
+        const nomeEsp = _flashNomeArquivoResumo(num, esp.frente, f.FrenteId, f.Data);
+        await _faunaEnviarArquivo(token, driveId, pastaFR, nomeEsp, esp.doc.output('blob'));
+        extra.EspelhoPastaObra = FLASH_FISC_RAIZ + pastaObra + '/' + mes + '/01 - FR/' + nomeEsp;
+      }
+    } catch (er) { console.warn('[Flash Report] espelho de atendimento não salvo na pasta da obra', er); }
+    await dbAtualizar('FlashReportsEnergisa', id, Object.assign(movidas ? { fotos } : {}, extra, { PdfPastaObra: FLASH_FISC_RAIZ + pastaObra + '/' + mes + '/01 - FR/' + nomePdf }));
+    showSyncStatus('', '', 1);
+    if (!silencioso || falhas) showToast(falhas ? '⚠️ PDF salvo na pasta da obra, mas ' + falhas + ' foto(s) não foram movidas. Salve o FR de novo para tentar.' : '📁 FR e fotos salvos na pasta da obra (' + mes + ').');
+    return !falhas;
+  } catch (err) {
+    console.warn('[Flash Report] não salvei na pasta da obra', err);
+    showSyncStatus('', '', 1);
+    showToast('⚠️ FR salvo no APP, mas não consegui gravar na pasta da obra (' + (err.message || err) + '). Salve de novo para tentar — precisa de acesso à pasta 05 - Clientes Ativos.');
+    return false;
+  }
 }
 
 /* -- PDF "espelho" resumido do atendimento das NC de um Flash Report —
@@ -68973,12 +69608,95 @@ async function ncSalvar(manterFormAberto) {
   showToast(ok ? '✅ Notificação salva!' : '❌ Erro ao salvar.');
   showSyncStatus(ok ? 'Notificação salva!' : 'Falha ao salvar', ok ? 'ok' : 'err', ok ? 3000 : 5000);
   if (!ok) return null;
+  if (!(registro && registro._offlinePendente)) { try { showSyncStatus('Salvando na pasta da obra...'); await ncFinalizarNaObra(registro, true); showSyncStatus('', '', 1); } catch (e) { console.warn(e); } }
   await ncCarregarHistorico(true);
   if (!manterFormAberto) {
     window._ncMostrarForm = false; window._ncRegistroAtualId = null; ncNovoForm();
     navigate('checklist_notif');
   }
   return registro;
+}
+
+/* == NCA na pasta da obra (pedido 31/12/2026) ==
+   <obra>/<pasta NCA>/NCA-001 - DD.MM.AAAA/ com o PDF da notificação, o
+   espelho de atendimento (quando houver) e /Fotos (ocorrência e atendimento).
+   Uma pasta por NCA (não por mês), porque a NCA acompanha o problema até o
+   encerramento. Em 31/12 as NCAs de 2026 já foram organizadas assim. */
+const NCA_PASTA_OBRA = {
+  css2: "01 - LDAT 138 KV PB - SE EPO/01 - SED EPO - CSS/NCA SED EPO",
+  css1: "01 - LDAT 138 KV PB - SE EPO/02- SED PB ELN - CSS/NCA PBO",
+  at2: "01 - LDAT 138 KV PB - SE EPO/03 - LDAT 138 KV - AT2/NCA AT2",
+  engm1: "02 - LDAT 69 KV - PV1-GPO/01 - SED GUAPORÉ - ENGM/06 - NCA GPO",
+  enermais: "02 - LDAT 69 KV - PV1-GPO/02 - Enermais/NCA Enermais PV1-GPO",
+  engm2: "02 - LDAT 69 KV - PV1-GPO/03 - SED PV1 - ENGM/02 - NCA SE PV1",
+  engm3: "03 - Subestação Presidente Médici/NCA SE Presidente Médici",
+  ldatptbcac: "04 - LDAT 138 kv PB-CAC/03 - NCA",
+  ldatcjrcrb: "05 - LDAT 69 kv CER-COR/03 - NCA",
+  sedcandeias: "06 - Subestação Candeias/03 - NCA",
+  sednovamamore2: "07 - Subestação Nova Mamoré II/04 - NCA",
+};
+async function ncFinalizarNaObra(reg, silencioso) {
+  const pastaObra = reg && NCA_PASTA_OBRA[reg.FrenteId];
+  if (!pastaObra || !/^\d{4}-\d{2}-\d{2}/.test(reg.Data || '')) return false;
+  try {
+    const token = await getOneDriveToken(); if (!token) throw new Error('sem sessão Microsoft');
+    const todas = [].concat(reg.Fotos || [], reg.AtendimentoFotos || []);
+    let driveId = (todas.find(x => x && x.driveId) || {}).driveId;
+    if (!driveId) { const p = await _resolverRaizPara(OD_FOLDERS.notificacoesFotos, false, token); driveId = p && p.driveId; }
+    if (!driveId) throw new Error('drive não encontrado');
+    const numTxt = String(reg.Numero || 'NCA').replace(/\s+/g, '');
+    const pastaNCA = numTxt + ' - ' + reg.Data.split('-').reverse().join('.');
+    const base = { pastaCliente: FLASH_FISC_RAIZ + pastaObra };
+    // reaproveita a pasta da NCA se já existir com outra data no nome
+    const raizId = await _faunaPastaClienteId(token, driveId, base, '');
+    const lr = await fetch('https://graph.microsoft.com/v1.0/drives/' + driveId + '/items/' + raizId + '/children?$select=id,name,folder&$top=999', { headers: { 'Authorization': 'Bearer ' + token } });
+    const ex = lr.ok ? ((await lr.json()).value || []).find(x => x.folder && x.name.indexOf(numTxt + ' - ') === 0) : null;
+    const nomePasta = ex ? ex.name : pastaNCA;
+    const pastaId = ex ? ex.id : await garantirPastaOneDrive(token, driveId, raizId, pastaNCA);
+    const rel = FLASH_FISC_RAIZ + pastaObra + '/' + nomePasta;
+    let movidas = 0, falhas = 0, fotosId = null; const novo = {};
+    for (const [campo, tipo] of [['Fotos', 'ocorrencia'], ['AtendimentoFotos', 'atendimento']]) {
+      const lst = (reg[campo] || []).slice();
+      for (let i = 0; i < lst.length; i++) {
+        const x = lst[i];
+        if (!x || x._refFrId || !x.id || !x.driveId || x.pastaProjeto) continue;
+        try {
+          if (!fotosId) fotosId = await garantirPastaOneDrive(token, driveId, pastaId, 'Fotos');
+          const nome = numTxt + '_' + tipo + '_' + String(i + 1).padStart(2, '0') + (_faunaLimpaNome(x.desc) ? ' - ' + _faunaLimpaNome(x.desc) : '') + '.jpg';
+          const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + x.driveId + '/items/' + x.id + '?@microsoft.graph.conflictBehavior=rename', {
+            method: 'PATCH', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ parentReference: { id: fotosId }, name: nome })
+          });
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          const j = await resp.json();
+          const { url, dataUrl, ...resto } = x;
+          lst[i] = Object.assign(resto, { nome: j.name || nome, pastaProjeto: rel + '/Fotos' });
+          movidas++;
+        } catch (er) { falhas++; console.warn('[NCA] foto não movida', er); }
+      }
+      novo[campo] = lst;
+    }
+    if (movidas) { await dbAtualizar('NotificacoesEnergisa', reg.Id, novo); Object.assign(reg, novo); }
+    const frente = FLASH_FRENTES.find(fr => fr.id === reg.FrenteId);
+    const copia = JSON.parse(JSON.stringify(reg)); await ncHidratarFotosProprias(copia);
+    const { doc } = await ncGerarDoc(_ncRegistroParaPdf(copia));
+    const nomeNCA = ncNomeArquivo(reg.Numero, frente, reg.FrenteId, reg.Data);
+    await _faunaEnviarArquivo(token, driveId, pastaId, nomeNCA, doc.output('blob'));
+    const extra = { PdfPastaObra: rel + '/' + nomeNCA };
+    if (reg.AtendimentoStatus) {
+      const esp = await ncGerarDocResumoAtendimento(_ncRegistroParaPdf(copia));
+      const nomeEsp = ncNomeArquivoResumo(reg.Numero, frente, reg.FrenteId, reg.Data);
+      await _faunaEnviarArquivo(token, driveId, pastaId, nomeEsp, esp.doc.output('blob'));
+      extra.EspelhoPastaObra = rel + '/' + nomeEsp;
+    }
+    await dbAtualizar('NotificacoesEnergisa', reg.Id, extra);
+    if (!silencioso || falhas) showToast(falhas ? '⚠️ NCA salva na pasta da obra, mas ' + falhas + ' foto(s) não foram movidas. Salve de novo para tentar.' : '📁 NCA' + (extra.EspelhoPastaObra ? ' e espelho de atendimento' : '') + ' salvos na pasta da obra (' + nomePasta + ').');
+    return !falhas;
+  } catch (err) {
+    console.warn('[NCA] não salvei na pasta da obra', err);
+    showToast('⚠️ Notificação salva no APP, mas não consegui gravar na pasta da obra (' + (err.message || err) + '). Salve de novo para tentar — precisa de acesso à pasta 05 - Clientes Ativos.');
+    return false;
+  }
 }
 
 function _ncRegistroParaPdf(n) {
@@ -72655,6 +73373,8 @@ function _notifRecente(data) {
 }
 async function _notifItensPessoais() {
   const itens = [];
+  // Chat: mensagens não lidas aparecem no sino (somem quando a conversa é aberta).
+  try { const _c = await chatChecarParaSino(); (_c.itens || []).forEach(it => itens.push(Object.assign({ _q: new Date().toISOString() }, it))); } catch (e) {}
   const nome = _equipNomeAtual();
   const email = ((window._currentUser && window._currentUser.email) || '').toLowerCase();
   const norm = s => (s || '').trim().toLowerCase();
@@ -75329,6 +76049,7 @@ const OD_FOLDERS = {
   notificacoesFotos: 'Energisa/Notificacoes/Fotos',
   roteiroFotos: 'Energisa/Roteiro/Fotos',
   flashReportsFaunaFotos: 'Fauna/FlashReports/Fotos',
+  chatAnexos: 'Chat/Anexos',
   licenciamentoProcessos: 'Licenciamento/Processos',
   opacidadeLaudos: 'Checklists/Opacidade/Laudos',
   opacidadeRelatorios: 'Checklists/Opacidade/Relatorios',
@@ -76890,7 +77611,7 @@ const BACKUP_TABELAS = [
   'APRs','Adiantamentos','Agenda','AsoRegistros','AtividadeApp','CentrosCusto','CentrosCustoValores',
   'ChecklistBombeamento','ChecklistColeta','ChecklistERO','ChecklistFauna','ChecklistLinha','ChecklistMitigacao',
   'ChecklistVeicular','ChecklistFrota_2026','ChecklistFrota_2027','CVFrotaConfig','ChecklistFrotaSelos','Contadores','ContasPagar','ContasReceber','Despesas','Empreendimentos','EpiRegistros',
-  'Equipamentos','EscopoMedidoEnergisa','EscopoContratualEditado','FaturamentoEnergisa','FlashReportsEnergisa','FlashReportsFauna',
+  'Equipamentos','EscopoMedidoEnergisa','EscopoContratualEditado','FaturamentoEnergisa','FlashReportsEnergisa','FlashReportsFauna','FlashReportsFauna_2026',
   'Fornecedores','FornecedoresEnergisa','GestaoDocumental','Inspecoes','Lancamentos_Servicos','Licencas',
   'Medicoes','MedicoesContratosEnergisa','MedicoesEnergisa','NotificacoesEnergisa','OrcamentosProjetos',
   'OrdensServicoEnergisa','Outorgas','PerfilUsuario','Prazos','PrestacaoContas','Receitas',
@@ -77186,6 +77907,21 @@ async function flashHidratarFoto(foto) {
   // carregar no navegador, ver flashMigrarFotosAntigasParaOneDrive): só tem
   // o nome do arquivo, sem id/driveId. Busca por caminho na mesma pasta
   // onde uploads normais são salvos (OD_FOLDERS.flashReportsFotos).
+  if (foto.nome && foto.pastaProjeto) {
+    const chave = 'obra:' + foto.pastaProjeto + '/' + foto.nome;
+    if (window._flashFotoHidratacaoCache[chave]) return Object.assign({}, foto, { dataUrl: window._flashFotoHidratacaoCache[chave] });
+    try {
+      const token = await getOneDriveToken(); if (!token) return foto;
+      const pasta = await _resolverRaizPara(OD_FOLDERS.flashReportsFotos, false, token); if (!pasta) return foto;
+      const caminho = ('01 - EXPEDIAN/' + foto.pastaProjeto + '/' + foto.nome).split('/').map(encodeURIComponent).join('/');
+      const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + pasta.driveId + '/root:/' + caminho + ':/content', { headers: { 'Authorization': 'Bearer ' + token } });
+      if (!resp.ok) return foto;
+      const blob = await resp.blob();
+      const dataUrl = await new Promise((res, rej) => { const rd = new FileReader(); rd.onload = () => res(rd.result); rd.onerror = rej; rd.readAsDataURL(blob); });
+      window._flashFotoHidratacaoCache[chave] = dataUrl;
+      return Object.assign({}, foto, { dataUrl });
+    } catch (e) { return foto; }
+  }
   if (foto.nome) {
     const chave = 'nome:' + foto.nome;
     if (window._flashFotoHidratacaoCache[chave]) {
@@ -77240,7 +77976,10 @@ async function flashHidratarFotosEmLugar(objComFotos) {
 async function flashPrepararFotosParaSalvar(fotos, dataStr) {
   if (!Array.isArray(fotos) || !fotos.length) return [];
   return Promise.all(fotos.map(async (f, i) => {
-    if (!f || !f.dataUrl) return f;
+    if (!f) return f;
+    // Foto já salva antes (edição hidratada): mantém o arquivo existente, sem reenviar.
+    if ((f.id && f.driveId) || f.pastaProjeto) { const { dataUrl, ...resto } = f; return resto; }
+    if (!f.dataUrl) return f;
     const nomeArquivo = 'FR_' + (dataStr || 'sem-data') + '_' + Date.now() + '_' + i + '.jpg';
     const enviado = await flashUploadFotoParaOneDrive(f.dataUrl, nomeArquivo);
     if (!enviado) {
@@ -77364,6 +78103,21 @@ async function ncHidratarFoto(foto) {
   // 20/10/2026 pra encolher o NotificacoesEnergisa.json de ~12,8MB): só tem
   // o nome do arquivo, sem id/driveId. Busca por caminho em
   // OD_FOLDERS.notificacoesFotos.
+  if (foto.nome && foto.pastaProjeto) {
+    const chave = 'obra:' + foto.pastaProjeto + '/' + foto.nome;
+    if (window._ncFotoHidratacaoCache[chave]) return Object.assign({}, foto, { dataUrl: window._ncFotoHidratacaoCache[chave] });
+    try {
+      const token = await getOneDriveToken(); if (!token) return foto;
+      const pasta = await _resolverRaizPara(OD_FOLDERS.notificacoesFotos, false, token); if (!pasta) return foto;
+      const caminho = ('01 - EXPEDIAN/' + foto.pastaProjeto + '/' + foto.nome).split('/').map(encodeURIComponent).join('/');
+      const resp = await fetch('https://graph.microsoft.com/v1.0/drives/' + pasta.driveId + '/root:/' + caminho + ':/content', { headers: { 'Authorization': 'Bearer ' + token } });
+      if (!resp.ok) return foto;
+      const blob = await resp.blob();
+      const dataUrl = await new Promise((res, rej) => { const rd = new FileReader(); rd.onload = () => res(rd.result); rd.onerror = rej; rd.readAsDataURL(blob); });
+      window._ncFotoHidratacaoCache[chave] = dataUrl;
+      return Object.assign({}, foto, { dataUrl });
+    } catch (e) { return foto; }
+  }
   if (foto.nome) {
     const chave = 'nome:' + foto.nome;
     if (window._ncFotoHidratacaoCache[chave]) {
@@ -77419,7 +78173,9 @@ async function ncHidratarFotosProprias(n) {
 async function ncPrepararFotosParaSalvar(fotos, prefixo, dataStr) {
   if (!Array.isArray(fotos) || !fotos.length) return [];
   return Promise.all(fotos.map(async (f, i) => {
-    if (!f || !f.dataUrl) return f;
+    if (!f) return f;
+    if ((f.id && f.driveId) || f.pastaProjeto) { const { dataUrl, ...resto } = f; return resto; } // já salva: não reenviar
+    if (!f.dataUrl) return f;
     const nomeArquivo = (prefixo || 'NC') + '_' + (dataStr || 'sem-data') + '_' + Date.now() + '_' + i + '.jpg';
     const enviado = await ncUploadFotoParaOneDrive(f.dataUrl, nomeArquivo);
     if (!enviado) {
@@ -77481,12 +78237,19 @@ async function ncMigrarFotosAntigasParaOneDrive() {
    foto em base64), o que causava falha silenciosa de leitura (dbLer não
    distinguia "erro de leitura" de "tabela vazia") e fazia a tela mostrar
    "nenhum Flash Report" mesmo com os dados intactos no arquivo. -- */
-async function faunaFlashUploadFotoParaOneDrive(dataUrl, nomeArquivo) {
+const _FAUNA_MESES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+function faunaFlashPastaFotos(emp, dataStr) {
+  const d = /^\d{4}-\d{2}-\d{2}/.test(dataStr || '') ? dataStr : new Date().toISOString().slice(0, 10);
+  const m = parseInt(d.slice(5, 7), 10);
+  return OD_FOLDERS.flashReportsFaunaFotos + '/' + faunaSlugEmpreendimento(emp) + '/' + d.slice(0, 4) + '/' + String(m).padStart(2, '0') + ' - ' + _FAUNA_MESES[m - 1] + '/' + d.slice(8, 10);
+}
+async function faunaFlashUploadFotoParaOneDrive(dataUrl, nomeArquivo, subpasta) {
   try {
     const blob = await (await fetch(dataUrl)).blob();
-    const resultado = await uploadParaOneDrive(blob, OD_FOLDERS.flashReportsFaunaFotos, nomeArquivo, { retornarNome: true, conflictBehavior: 'rename' });
+    subpasta = subpasta || OD_FOLDERS.flashReportsFaunaFotos;
+    const resultado = await uploadParaOneDrive(blob, subpasta, nomeArquivo, { retornarNome: true, conflictBehavior: 'rename' });
     if (!resultado || typeof resultado !== 'object') return null;
-    return { id: resultado.id, driveId: resultado.driveId, nome: resultado.nome, url: resultado.url };
+    return { id: resultado.id, driveId: resultado.driveId, nome: resultado.nome, url: resultado.url, pasta: subpasta };
   } catch (e) {
     console.warn('[Flash Report Fauna] Falha ao enviar foto pro OneDrive:', e);
     return null;
@@ -77529,9 +78292,10 @@ async function faunaFlashHidratarFoto(foto) {
     try {
       const token = await getOneDriveToken();
       if (!token) return foto;
+      if (foto.pastaProjeto && !foto.pasta) return foto; // arquivo 2026: foto está na pasta do cliente
       const pasta = await _resolverRaizPara(OD_FOLDERS.flashReportsFaunaFotos, false, token);
       if (!pasta) return foto;
-      const subId = await garantirPastaOneDrive(token, pasta.driveId, pasta.itemId, OD_FOLDERS.flashReportsFaunaFotos);
+      const subId = await garantirPastaOneDrive(token, pasta.driveId, pasta.itemId, foto.pasta || OD_FOLDERS.flashReportsFaunaFotos);
       if (!subId) return foto;
       const url = 'https://graph.microsoft.com/v1.0/drives/' + pasta.driveId + '/items/' + subId + ':/' + encodeURIComponent(foto.nome) + ':/content';
       const resp = await fetch(url, { headers: { 'Authorization': 'Bearer ' + token } });
@@ -77562,17 +78326,21 @@ async function faunaFlashHidratarFotosEmLugar(objComFotos) {
   for (let i = 0; i < objComFotos.fotos.length; i++) objComFotos.fotos[i] = hidratadas[i];
   return objComFotos;
 }
-async function faunaFlashPrepararFotosParaSalvar(fotos, dataStr) {
+async function faunaFlashPrepararFotosParaSalvar(fotos, dataStr, emp, numero) {
   if (!Array.isArray(fotos) || !fotos.length) return [];
+  const subpasta = faunaFlashPastaFotos(emp, dataStr);
   return Promise.all(fotos.map(async (f, i) => {
-    if (!f || !f.dataUrl) return f;
-    const nomeArquivo = 'FRFauna_' + (dataStr || 'sem-data') + '_' + Date.now() + '_' + i + '.jpg';
-    const enviado = await faunaFlashUploadFotoParaOneDrive(f.dataUrl, nomeArquivo);
+    if (!f) return f;
+    // Foto já salva antes (edição): mantém o arquivo que já existe, sem reenviar.
+    if (f.id && f.driveId && (f.nome || f.url)) { const { dataUrl, ...resto } = f; return resto; }
+    if (!f.dataUrl) return f;
+    const nomeArquivo = 'FR-' + (numero || 'sn') + '_' + String(i + 1).padStart(2, '0') + '_' + (dataStr || 'sem-data') + '_' + Date.now() + '.jpg';
+    const enviado = await faunaFlashUploadFotoParaOneDrive(f.dataUrl, nomeArquivo, subpasta);
     if (!enviado) {
       console.warn('[Flash Report Fauna] Falha ao enviar foto pro OneDrive, mantendo inline:', nomeArquivo);
       return f;
     }
-    return { desc: f.desc || '', horizontal: !!f.horizontal, url: enviado.url, id: enviado.id, driveId: enviado.driveId, nome: enviado.nome };
+    return { desc: f.desc || '', horizontal: !!f.horizontal, url: enviado.url, id: enviado.id, driveId: enviado.driveId, nome: enviado.nome, pasta: enviado.pasta };
   }));
 }
 
@@ -77598,7 +78366,7 @@ async function faunaFlashMigrarFotosAntigasParaOneDrive() {
     const r = pendentes[i];
     showSyncStatus('Enviando fotos... (' + (i + 1) + '/' + pendentes.length + ')');
     try {
-      migradas[r.Id] = await faunaFlashPrepararFotosParaSalvar(r.fotos || [], r.data);
+      migradas[r.Id] = await faunaFlashPrepararFotosParaSalvar(r.fotos || [], r.data, r.empreendimento, r.numero);
     } catch (e) {
       console.warn('[Flash Report Fauna] Falha ao migrar fotos do registro', r.Id, e);
     }
@@ -77610,7 +78378,7 @@ async function faunaFlashMigrarFotosAntigasParaOneDrive() {
   );
 
   if (ok) {
-    window._faunaFlashHistorico = listaFinal;
+    window._faunaFlashHistorico = listaFinal.concat((window._faunaFlashHistorico || []).filter(r => r._arquivo));
     try { localStorage.setItem('fauna_flash_historico_cache', JSON.stringify(listaFinal)); } catch (e) {}
     showToast('✅ Fotos migradas! O arquivo principal deve ficar bem menor agora.');
     showSyncStatus('Migração concluída!', 'ok', 3000);
@@ -83430,6 +84198,7 @@ const DB_TABELA_LABEL = {
   ChecklistVeicular:          'Checklist Veicular',
   ChecklistFrota_2026:        'Checklist Veicular (diário/semanal)',
   ChecklistFrota_2027:        'Checklist Veicular (diário/semanal)',
+  FlashReportsFauna_2026:     'Flash Report Fauna (arquivo 2026)',
   APRs:                       'APR',
   ChecklistERO:               'Checklist ERO',
   FlashReportsEnergisa:       'Flash Report Energisa',
