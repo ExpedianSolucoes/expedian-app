@@ -2090,7 +2090,7 @@ function pageAPR() {
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
       <div class="card-title" style="margin:0">APRs emitidas</div>
-      <button class="btn-secondary" style="padding:5px 12px;font-size:.75rem" onclick="exportarHistoricoAPR()">📥 Exportar CSV</button>
+      <button class="btn-secondary" style="padding:5px 12px;font-size:.75rem" onclick="exportarHistoricoAPR()">📊 Exportar Excel</button>
     </div>
     <div id="apr-historico-lista"><div style="color:var(--text-muted);font-size:.85rem;padding:12px">Carregando...</div></div>
   </div>
@@ -2263,9 +2263,35 @@ async function carregarAPRDashboard() {
   } catch(e) { console.warn('carregarAPRDashboard:', e); }
 }
 
-function exportarHistoricoAPR() {
-  showToast('📥 Preparando exportação...');
-  // Implementação futura via SharePoint
+async function exportarHistoricoAPR() {
+  // varredura 31/12/2026: antes o botão só mostrava o aviso e não gerava nada
+  let items = [];
+  try { items = await dbLer('APRs'); } catch (e) { items = []; }
+  const fs = window._aprFiltroStatus;
+  if (fs) items = items.filter(r => r.Status === fs);
+  if (!items.length) { showToast('⚠️ Nenhuma APR para exportar.'); return; }
+  showToast('📊 Gerando planilha...');
+  if (typeof XLSX === 'undefined') {
+    await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
+  }
+  const dt = v => { if (!v) return ''; const d = new Date(String(v).length <= 10 ? v + 'T00:00:00' : v); return isNaN(d) ? String(v) : d.toLocaleDateString('pt-BR'); };
+  const rows = items.slice().sort((a, b) => String(b.Data || '').localeCompare(String(a.Data || ''))).map(r => ({
+    'Nº APR': r.NumeroAPR || r.Title || '',
+    'Modelo': aprEhModeloNovo(r.TipoAPR) ? 'Atual' : 'Histórico 2026 (modelo antigo)',
+    'Atividades': String(r.TipoAPR || '').split('_').map(a => (typeof APR_DADOS !== 'undefined' && APR_DADOS[a] && APR_DADOS[a].title) || a).join(' + '),
+    'Data': dt(r.Data),
+    'Responsável': r.Responsavel || '',
+    'Status': r.Status || '',
+    'Aprovado por': r.AprovadoPor || '',
+    'Data da aprovação': dt(r.DataAprovacao),
+    'Motivo da reprovação': r.MotivoReprovacao || '',
+    'Documento': r.documentoNome || '',
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [{ wch: 14 }, { wch: 26 }, { wch: 40 }, { wch: 12 }, { wch: 28 }, { wch: 14 }, { wch: 24 }, { wch: 16 }, { wch: 30 }, { wch: 40 }];
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'APRs');
+  XLSX.writeFile(wb, 'APRs_Expedian_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+  showToast('✅ Planilha de APRs exportada!');
 }
 
 function aprHtmlCartaoAtividades(sel, id) {
@@ -3791,10 +3817,12 @@ function frotaMontar() {
     const hojeISO = hoje.toISOString().slice(0, 10);
     const cpRaw = (d.cp || []).filter(x => !x.DespesaId && (x.Vencimento || '') <= hojeISO).map(x => ({ ...x, DataLancamento: x.Vencimento || '', _origemFrota: 'Contas a Pagar' }));
     const todasDesp = despRaw.concat(cpRaw).filter(x => frotaEhCustoVeiculo(x));
+    const despVeic = [];
     todasDesp.forEach(x => {
       const eventos = frotaEventosDeCusto(x);
       const soDesteVeiculo = eventos.filter(e => e.veic === v);
       if (!soDesteVeiculo.length) return;
+      despVeic.push({ ...x, Valor: soDesteVeiculo.reduce((t, e) => t + (Number(e.valor) || 0), 0) }); // parte deste veículo (rateio) — varredura 31/12/2026
       // km/itens são campos únicos do lançamento (não por linha de rateio) — só
       // fazem sentido quando o lançamento não foi dividido entre vários veículos
       // diferentes, senão duplicaria o mesmo km/itens pros dois (pedido 16/11/2026).
@@ -3812,7 +3840,7 @@ function frotaMontar() {
     const devRefs = new Set(d.cv.filter(r => r.modo === 'devolucao').map(r => r.refRetirada).filter(Boolean));
     const emUso = cvs.filter(r => r.modo === 'retirada' && !devRefs.has(r.Id) && r.Status !== 'Devolvido').pop() || null;
     const ultimo = cvs[cvs.length - 1] || null;
-    const soma = (f) => desp.filter(f).reduce((s, x) => s + (Number(x.Valor != null ? x.Valor : x.ValorTotal) || 0), 0);
+    const soma = (f) => despVeic.filter(f).reduce((s, x) => s + (Number(x.Valor != null ? x.Valor : x.ValorTotal) || 0), 0);
     const ehComb = x => /Combust/.test(x.Subcategoria || '');
     const custos = (d.desp || d.cp) ? {
       combMes: soma(x => ehComb(x) && (x.DataLancamento || '').startsWith(mes)),
@@ -8228,21 +8256,23 @@ async function reenviarPrestacaoDevolvida(id) {
       const resultado = await uploadComprovanteComNomeOriginal(file, odPastaPrestacaoEmpresa(original.Empresa), nomeDesejado);
       if (resultado) {
         showSyncStatus('Comprovante atualizado!', 'ok', 3000);
-        await _finalizarReenvio(id, typeof resultado.url==='string'?resultado.url:'', resultado.nome);
+        await _finalizarReenvio(id, typeof resultado.url==='string'?resultado.url:'', resultado.nome, original);
       } else {
         showSyncStatus('Falha ao enviar comprovante', 'err', 5000);
         if (confirm('Não foi possível enviar o novo comprovante. Reenviar sem trocar?')) {
-          await _finalizarReenvio(id, original.ComprovanteUrl||'', original.ComprovanteNome||'');
+          await _finalizarReenvio(id, original.ComprovanteUrl||'', original.ComprovanteNome||'', original);
         }
       }
     };
     inp.click();
   } else {
-    await _finalizarReenvio(id, original.ComprovanteUrl||'', original.ComprovanteNome||'');
+    await _finalizarReenvio(id, original.ComprovanteUrl||'', original.ComprovanteNome||'', original);
   }
 }
 
-async function _finalizarReenvio(id, comprovanteUrl, comprovanteNome) {
+async function _finalizarReenvio(id, comprovanteUrl, comprovanteNome, original) {
+  // varredura 31/12/2026: 'original' agora vem por parâmetro (antes dava erro e o reenvio não acontecia)
+  if (!original) { const l = await dbLer('PrestacaoContas'); original = l.find(r => r.Id === id) || {}; }
   showSyncStatus('Reenviando...');
   _limparSyncError();
   const ok = await dbAtualizar('PrestacaoContas', id, {
@@ -71025,10 +71055,10 @@ async function medExportarPDF(id) {
    "sucesso" (mesmo padrão de flashCarregarHistorico), pra uma falha de
    conexão não apagar o histórico da tela. -- */
 async function medCarregarHistorico(forcar) {
-  if (window._medHistorico !== null && !forcar) return;
+  if (window._medHistorico != null && !forcar) return;
   let cacheLocal = [];
   try { cacheLocal = JSON.parse(localStorage.getItem('med_historico_cache') || '[]'); } catch (e) { cacheLocal = []; }
-  if (window._medHistorico === null) window._medHistorico = cacheLocal;
+  if (window._medHistorico == null) window._medHistorico = cacheLocal;
   try {
     const { lista, sucesso } = await dbLerComEtag('MedicoesEnergisa');
     if (sucesso && Array.isArray(lista)) {
@@ -71354,7 +71384,7 @@ function pageChecklistMedicao() {
       <div style="font-size:.85rem;margin-top:6px">Os dados de medição (valores, prazos de pagamento) são visíveis apenas para o perfil Diretoria.</div>
     </div>`;
   }
-  if (window._medHistorico === null) medCarregarHistorico();
+  if (window._medHistorico == null) medCarregarHistorico();
 
   if (!window._medMostrarForm) {
     return `
@@ -71487,10 +71517,10 @@ const FAT_STATUS_OPCOES = ['Emitida', 'Lançada no portal', 'Em análise', 'Apro
 const FAT_STATUS_COR = { Emitida: '#2980b9', 'Lançada no portal': '#2980b9', 'Em análise': '#f39c12', Aprovada: 'var(--green-main)', Paga: 'var(--green-main)', Recusada: 'var(--red)' };
 
 async function fatCarregarHistorico(forcar) {
-  if (window._fatHistorico !== null && !forcar) return;
+  if (window._fatHistorico != null && !forcar) return;
   let cacheLocal = [];
   try { cacheLocal = JSON.parse(localStorage.getItem('fat_historico_cache') || '[]'); } catch (e) { cacheLocal = []; }
-  if (window._fatHistorico === null) window._fatHistorico = cacheLocal;
+  if (window._fatHistorico == null) window._fatHistorico = cacheLocal;
   try {
     const lista = await dbLer('FaturamentoEnergisa');
     if (Array.isArray(lista)) {
@@ -71632,7 +71662,7 @@ function pageChecklistFaturamento() {
       <div style="font-size:.85rem;margin-top:6px">Os dados de faturamento (notas fiscais, valores) são visíveis apenas para o perfil Diretoria.</div>
     </div>`;
   }
-  if (window._fatHistorico === null) fatCarregarHistorico();
+  if (window._fatHistorico == null) fatCarregarHistorico();
 
   if (!window._fatMostrarForm) {
     return `
