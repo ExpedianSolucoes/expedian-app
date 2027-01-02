@@ -1194,6 +1194,7 @@
       <div class="role" id="userRole">Diretoria</div>
     </div>
   </div>
+  <div id="sbOnline" style="display:none;padding:8px 20px 14px;border-top:1px solid rgba(255,255,255,.06);cursor:pointer" title="Quem usou o APP nos últimos 15 minutos — clique para ver a equipe" onclick="navigate('equipe')"></div>
 </aside>
 
 <!-- MAIN -->
@@ -1429,14 +1430,16 @@ function renderNav(profile) {
     if (item.section) {
       html += `<div class="nav-section">${item.section}</div>`;
     } else if (item.group) {
-      const isOpen = !!openGroups[item.group];
       const hasActive = (item.children||[]).some(c => c.id === currentPage);
+      // Correção 02/01/2027: o grupo da página aberta podia não fechar (a seta não encolhia) —
+      // agora vale o que o usuário escolheu; só abre sozinho se ele nunca mexeu no grupo.
+      const isOpen = openGroups[item.group] !== undefined ? !!openGroups[item.group] : hasActive;
       html += `<div class="nav-group">
-        <div class="nav-group-header${isOpen||hasActive?' open':''}" onclick="toggleNavGroup('${item.group}')">
+        <div class="nav-group-header${isOpen?' open':''}" onclick="toggleNavGroup('${item.group}')">
           <div class="left"><span class="icon">${item.icon}</span> ${item.label}</div>
           <span class="arrow">▼</span>
         </div>
-        <div class="nav-submenu${isOpen||hasActive?' open':''}">
+        <div class="nav-submenu${isOpen?' open':''}">
           ${(item.children||[]).map(c =>
             `<div class="nav-subitem${c.id===currentPage?' active':''}" onclick="navMenuClick('${c.id}')" style="position:relative">
               <span>${c.icon}</span> ${c.label}
@@ -1465,7 +1468,8 @@ function getActiveGroup(profile) {
 }
 
 function toggleNavGroup(groupId) {
-  openGroups[groupId] = !openGroups[groupId];
+  const aberto = openGroups[groupId] !== undefined ? !!openGroups[groupId] : (getActiveGroup(currentProfile) === groupId);
+  openGroups[groupId] = !aberto;
   renderNav(currentProfile);
 }
 
@@ -4974,7 +4978,10 @@ function prestColaboradoresNomes() {
 function prestListaLancadores() {
   const doColab = prestColaboradoresNomes();
   const doLogin = (typeof users === 'object' && users) ? Object.values(users).map(u => u.name) : [];
-  const candidatos = [...doColab, ...doLogin, ...PREST_LANCADORES_EXTRA].filter(Boolean).map(n => nomeCompletoColaborador(n));
+  // 02/01/2027: quem está inativo na Gestão Documental (ex.: Brendo, Acúcio) não aparece mais para lançar
+  let _inativos = [];
+  try { const _gd = window._gdDados || JSON.parse(localStorage.getItem('gd_dados_cache') || 'null'); _inativos = ((_gd && _gd.colaboradores) || []).filter(c => c.situacao === 'inativo').map(c => _prestNormNome(c.nome)); } catch (e) {}
+  const candidatos = [...doColab, ...doLogin, ...PREST_LANCADORES_EXTRA].filter(Boolean).map(n => nomeCompletoColaborador(n)).filter(n => !_inativos.includes(_prestNormNome(n)));
   const unicos = [];
   candidatos.forEach(nome => {
     const n = _prestNormNome(nome);
@@ -35497,6 +35504,25 @@ async function cadEqAvisarNoLogin() {
   try { localStorage.setItem(hojeKey, '1'); } catch (e) {}
 }
 
+
+/* == Quem está online — rodapé do menu (pedido Tiago 02/01/2027). Só diretoria.
+   "Online" = usou o APP nos últimos 15 minutos (tabela AtividadeApp). == */
+async function sbOnlineAtualizar() {
+  const el = document.getElementById('sbOnline'); if (!el) return;
+  if (currentProfile !== 'diretoria') { el.style.display = 'none'; return; }
+  let lista = [];
+  try { lista = await dbLer('AtividadeApp') || []; } catch (e) { return; }
+  const corte = new Date(Date.now() - 15 * 60000).toISOString();
+  const eu = (window._currentUser && window._currentUser.name) || '';
+  const nomes = [...new Set(lista.filter(a => (a.Timestamp || a.Created || '') >= corte).map(a => a.Usuario).filter(Boolean))].filter(n => n !== eu);
+  const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  el.style.display = 'block';
+  el.innerHTML = `<div style="font-size:.66rem;text-transform:uppercase;letter-spacing:.08em;color:rgba(255,255,255,.45);margin-bottom:5px">🟢 Online agora (${nomes.length})</div>` +
+    (nomes.length ? nomes.slice(0, 8).map(n => `<div style="display:flex;align-items:center;gap:6px;font-size:.74rem;color:rgba(255,255,255,.85);margin:2px 0"><span style="width:7px;height:7px;border-radius:50%;background:#7cc576;box-shadow:0 0 5px #7cc576;flex-shrink:0"></span>${esc(n.split(' ').slice(0, 2).join(' '))}</div>`).join('') + (nomes.length > 8 ? `<div style="font-size:.7rem;color:rgba(255,255,255,.5)">+${nomes.length - 8}</div>` : '')
+      : `<div style="font-size:.72rem;color:rgba(255,255,255,.45)">Só você no momento</div>`);
+}
+setInterval(() => { try { sbOnlineAtualizar(); } catch (e) {} }, 120000);
+setTimeout(() => { try { sbOnlineAtualizar(); } catch (e) {} }, 8000);
 /* -- Boas-vindas no primeiro acesso -- */
 const BOAS_VINDAS_TABELA = 'PrimeiroAcesso';
 function boasVindasFechar() { const o = document.getElementById('boas-vindas-modal'); if (o) o.remove(); }
@@ -35511,16 +35537,18 @@ function boasVindasMostrar(soPrevia) {
   ov.innerHTML = `<div style="background:var(--card-bg,#fff);border-radius:18px;width:100%;max-width:480px;max-height:92vh;overflow:auto;box-shadow:0 14px 50px rgba(0,0,0,.3)">
     <div style="background:linear-gradient(135deg,#1f5c2e,#7cc576);color:#fff;padding:22px 22px 18px;border-radius:18px 18px 0 0">
       <div style="font-size:2rem;line-height:1">🌿</div>
-      <div style="font-size:1.25rem;font-weight:800;margin-top:8px">Bem-vindo(a) ao Sistema Expedian${primeiro ? ', ' + _cadEqEsc(primeiro) : ''}!</div>
-      <div style="font-size:.84rem;opacity:.92;margin-top:4px">Aqui você faz o seu trabalho de campo e acompanha suas solicitações, tudo num lugar só.</div>
+      <div style="font-size:1.25rem;font-weight:800;margin-top:8px">Bem-vindo(a) ao mundo Expedian${primeiro ? ', ' + _cadEqEsc(primeiro) : ''}!</div>
+      <div style="font-size:.84rem;opacity:.92;margin-top:4px">Que bom ter você com a gente. Aqui no APP você faz o seu trabalho de campo, acompanha suas solicitações e encontra as regras da empresa.</div>
     </div>
     <div style="padding:14px 22px 20px">
+      <div style="display:flex;gap:10px;align-items:flex-start;margin:10px 0;background:#fff7e6;border:1px solid #f1d9a6;border-radius:10px;padding:10px 11px"><div style="font-size:1.3rem;line-height:1">📘</div><div><div style="font-weight:700;font-size:.86rem">Primeiro passo: conheça as regras</div><div style="font-size:.78rem;color:var(--text-muted)">Em <b>Integração e Documentos</b> estão o Código de Conduta, o Regulamento Interno e os procedimentos da empresa. Leia cada um e clique em <b>Li e estou ciente</b>.</div></div></div>
       ${item('⚙️', 'Operacional', 'APR, checklists e os serviços de campo que foram liberados pra você.')}
       ${item('📝', 'Solicitações', 'Peça adiantamento, equipamento ou o que precisar e acompanhe a resposta.')}
       ${item('🔔', 'Sino de avisos', 'Quando algo seu for aprovado ou precisar de atenção, aparece aqui.')}
       ${item('👤', 'Meus Dados', 'Confira suas informações e documentos.')}
       <div style="font-size:.76rem;color:var(--text-muted);background:var(--green-pale,#eef7ec);border-radius:10px;padding:9px 11px;margin-top:6px">Dúvidas? Fale com a coordenação ou a diretoria. Bom trabalho! 💚</div>
-      <button class="btn-primary" style="width:100%;margin-top:14px;padding:11px" onclick="boasVindasFechar()">Começar</button>
+      <button class="btn-primary" style="width:100%;margin-top:14px;padding:11px" onclick="boasVindasFechar();navigate('integracao')">📘 Ver as regras agora</button>
+      <button class="btn-secondary" style="width:100%;margin-top:8px;padding:9px" onclick="boasVindasFechar()">Depois</button>
     </div></div>`;
   document.body.appendChild(ov);
   if (soPrevia) return;
@@ -35671,14 +35699,16 @@ async function segAparelhoPortao(user) {
     }
     return 'pendente';
   }
-  const status = (ehDiretoria || meus.length === 0) ? 'autorizado' : 'pendente';
+  // 02/01/2027 (pedido Tiago): TODO primeiro acesso de funcionário também espera a liberação da diretoria
+  // (antes o 1º aparelho de cada pessoa era liberado sozinho). Diretoria continua liberada automaticamente.
+  const status = ehDiretoria ? 'autorizado' : 'pendente';
   await _dbGravarComRetry(SEG_APAR_TABELA, l => {
     l = Array.isArray(l) ? l : [];
     if (!l.some(r => String(r.Email || '').toLowerCase() === email && r.DeviceId === dev)) {
       l.push({
         Id: Date.now(), Created: agora, Email: email, Nome: user.name || '', DeviceId: dev, Aparelho: desc,
         Status: status, SolicitadoEm: agora, UltimoAcesso: status === 'autorizado' ? agora : '',
-        Observacao: ehDiretoria ? 'Diretoria' : (meus.length === 0 ? 'Primeiro aparelho (liberado automaticamente)' : ''),
+        Observacao: ehDiretoria ? 'Diretoria' : (meus.length === 0 ? 'Primeiro acesso — aguardando liberação da diretoria' : ''),
       });
     }
     return l;
@@ -35689,8 +35719,8 @@ async function segAparelhoPortao(user) {
 function segMostrarPendente(user) {
   window._segUserPendente = user;
   _segModal(`<div style="font-size:2rem;line-height:1">📱</div>
-    <div style="font-size:1.1rem;font-weight:800;margin:8px 0 4px">Aparelho aguardando liberação</div>
-    <div style="font-size:.84rem;color:var(--text-muted)">Este é um aparelho novo para a sua conta (<b>${_segEsc(segDescricaoAparelho())}</b>). Por segurança, a diretoria precisa liberar o acesso. Avise o gestor e depois toque em <b>Verificar de novo</b>.</div>
+    <div style="font-size:1.1rem;font-weight:800;margin:8px 0 4px">Acesso aguardando liberação</div>
+    <div style="font-size:.84rem;color:var(--text-muted)">Por segurança, todo primeiro acesso e todo aparelho novo (<b>${_segEsc(segDescricaoAparelho())}</b>) precisam ser liberados pela diretoria. A diretoria já foi avisada. Assim que liberar, toque em <b>Verificar de novo</b>.</div>
     <button class="btn-primary" style="width:100%;margin-top:16px;padding:11px" onclick="segVerificarDeNovo()">Verificar de novo</button>
     <button class="btn-secondary" style="width:100%;margin-top:8px;padding:9px" onclick="_segFecharModal();doLogout()">Sair</button>`);
 }
@@ -41329,7 +41359,6 @@ function renderEROMiniDashboard() {
 }
 
 const ERO_TECNICOS = [
-  'Acúcio Nunes Abud',
   'Enoque Lima de Assunção',
   'Fabiola Rabelo dos Santos',
   'João Gabriel Veloso de Oliveira',
